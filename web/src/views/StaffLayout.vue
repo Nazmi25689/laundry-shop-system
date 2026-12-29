@@ -2,6 +2,7 @@
 import { useRoute, useRouter } from 'vue-router';
 import {
   ArrowLeft,
+  BarChart3,
   ClipboardList,
   Home,
   PackageCheck,
@@ -21,7 +22,7 @@ const router = useRouter();
         <div class="row-gap">
           <button type="button" class="home-back-btn" @click="router.push('/')">
             <ArrowLeft :size="18" />
-            <span>首页大磁贴</span>
+            <span>首页</span>
           </button>
           <span class="top-brand-title">洁净小铺</span>
         </div>
@@ -42,7 +43,7 @@ const router = useRouter();
             :class="{ active: route.path === '/staff/queue' }"
             @click="router.push('/staff/queue')"
           >
-            <ClipboardList :size="17" /> 订单队列
+            <ClipboardList :size="17" /> 订单
           </button>
           <button
             type="button"
@@ -50,7 +51,15 @@ const router = useRouter();
             :class="{ active: route.path === '/staff/pickup' }"
             @click="router.push('/staff/pickup')"
           >
-            <PackageCheck :size="17" /> 自取核销
+            <PackageCheck :size="17" /> 取衣结单
+          </button>
+          <button
+            type="button"
+            class="desk-tab"
+            :class="{ active: route.path === '/staff/bills' }"
+            @click="router.push('/staff/bills')"
+          >
+            <BarChart3 :size="17" /> 账单数据
           </button>
           <button
             type="button"
@@ -83,7 +92,7 @@ const router = useRouter();
           @click="router.push('/staff/queue')"
         >
           <ClipboardList :size="20" />
-          <span>队列</span>
+          <span>订单</span>
         </button>
 
         <button
@@ -109,11 +118,11 @@ const router = useRouter();
         <button
           type="button"
           class="nav-item"
-          :class="{ active: route.path === '/staff/search' }"
-          @click="router.push('/staff/search')"
+          :class="{ active: route.path === '/staff/bills' }"
+          @click="router.push('/staff/bills')"
         >
-          <Search :size="20" />
-          <span>找单</span>
+          <BarChart3 :size="20" />
+          <span>账单</span>
         </button>
       </div>
     </nav>

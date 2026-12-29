@@ -31,6 +31,24 @@ export function createApp(options: CreateAppOptions) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Allow standalone desktop (.exe) and mobile (.apk / Capacitor) apps to sync with this server
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
 
@@ -53,7 +71,7 @@ export function createApp(options: CreateAppOptions) {
   app.use('/api/v1/auth', createAuthRouter(authService, requireStaff, config, loginLimiter));
   app.use('/api/v1/staff', requireStaff, createStaffOrderRouter(orderService, pickupLimiter));
   app.use('/api/v1/staff', requireStaff, createStaffPhotoRouter(photoService));
-  app.use('/api/v1/staff', requireStaff, createStaffAiRouter(config, customAiFetcher));
+  app.use('/api/v1/staff', requireStaff, createStaffAiRouter(config, customAiFetcher, orderService));
   app.use('/api/v1/public', createPublicRouter(orderService, config, lookupLimiter));
 
   // Unmatched API paths always return clean JSON 404

@@ -37,20 +37,20 @@ export function validateItemTransition(
   switch (action) {
     case 'START_WASH': {
       if (trimmedRack || trimmedReason) {
-        throw Errors.invalidInput('开始洗涤动作不能附带货架号或原因');
+        throw Errors.invalidInput('标记已洗动作不能附带货架号或原因');
       }
       if (item.status !== 'RECEIVED') {
-        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是已收衣状态，不能开始洗涤`);
+        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是已收衣状态，不能标记已洗`);
       }
       return { nextStatus: 'WASHING', nextRackNo: null };
     }
 
     case 'MARK_READY': {
       if (trimmedReason) {
-        throw Errors.invalidInput('标记洗好动作不能附带原因');
+        throw Errors.invalidInput('标记待取动作不能附带原因');
       }
-      if (item.status !== 'WASHING') {
-        throw Errors.invalidTransition(`第 ${item.item_no} 件尚未开始洗涤，不能标记洗好`);
+      if (item.status !== 'RECEIVED' && item.status !== 'WASHING') {
+        throw Errors.invalidTransition(`第 ${item.item_no} 件当前状态不能标记待取`);
       }
       return {
         nextStatus: 'READY',
@@ -66,7 +66,7 @@ export function validateItemTransition(
         throw Errors.invalidInput('返洗必须填写原因');
       }
       if (item.status !== 'READY') {
-        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是已洗好待取状态，不能发起返洗`);
+        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是待取状态，不能发起返洗`);
       }
       return { nextStatus: 'WASHING', nextRackNo: null };
     }
@@ -79,7 +79,7 @@ export function validateItemTransition(
         throw Errors.invalidInput('移库必须填写新的挂放位置');
       }
       if (item.status !== 'READY') {
-        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是已洗好待取状态，不能移库`);
+        throw Errors.invalidTransition(`第 ${item.item_no} 件当前不是待取状态，不能移库`);
       }
       if ((item.rack_no || '').trim() === trimmedRack) {
         throw Errors.invalidInput(`第 ${item.item_no} 件当前已在 ${trimmedRack}，请填写不同的位置`);
@@ -154,7 +154,9 @@ export function computeOrderAllowedActions(items: OrderItemRow[]): {
   const summary = aggregateOrderStatus(items);
   return {
     start_wash_item_ids: active.filter((i) => i.status === 'RECEIVED').map((i) => i.id),
-    mark_ready_item_ids: active.filter((i) => i.status === 'WASHING').map((i) => i.id),
+    mark_ready_item_ids: active
+      .filter((i) => i.status === 'RECEIVED' || i.status === 'WASHING')
+      .map((i) => i.id),
     rewash_item_ids: active.filter((i) => i.status === 'READY').map((i) => i.id),
     move_rack_item_ids: active.filter((i) => i.status === 'READY').map((i) => i.id),
     can_pickup: summary.canPickup,

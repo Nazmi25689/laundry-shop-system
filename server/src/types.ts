@@ -33,7 +33,7 @@ export type LogAction =
   | 'PICKUP'
   | 'REISSUE_CODE';
 
-export type OrderView = 'today' | 'ready' | 'overdue';
+export type OrderView = 'today' | 'all' | 'ready' | 'overdue' | 'completed';
 
 export interface StaffUserRow {
   tenant_id: string;
@@ -76,6 +76,7 @@ export interface OrderItemRow {
   order_id: string;
   item_no: number;
   garment_type: string;
+  brand: string | null;
   note: string | null;
   color: string | null;
   service_type: string | null;

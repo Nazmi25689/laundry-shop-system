@@ -5,6 +5,9 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
+desktop/release/
+mobile/android/
+downloads/
 
 # Environment & secrets
 .env

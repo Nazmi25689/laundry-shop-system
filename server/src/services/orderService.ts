@@ -1,5 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { DbClient, DbExecutor } from '../db/client.js';
+import type { BillingQueryOrderRecord } from '../domain/aiBillingQuery.js';
 import type {
   IssueKind,
   OrderItemPhotoRow,
@@ -66,12 +67,18 @@ const ALLOWED_CREATE_FIELDS = new Set([
 export interface CreateOrderItemInput {
   garment_type: string;
   quantity: number;
+  brand?: string | null;
   note?: string | null;
   color?: string | null;
   service_type?: string | null;
   existing_damage?: string | null;
   accessories?: string | null;
   tag_no?: string | null;
+}
+
+function getPhoneTail4(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return digits.slice(-4).padStart(4, '0');
 }
 
 function cleanOptionalText(val: unknown, maxLen: number, fieldLabel: string): string | null {
@@ -191,6 +198,7 @@ export class OrderService {
       normalizedItems.push({
         garment_type: garmentType,
         quantity: qty,
+        brand: cleanOptionalText(row.brand, 64, '品牌'),
         note: cleanOptionalText(row.note, 500, '衣物备注'),
         color: cleanOptionalText(row.color, 32, '颜色'),
         service_type: cleanOptionalText(row.service_type, 32, '服务类型'),
@@ -303,12 +311,12 @@ export class OrderService {
           const itemId = generateUuid();
           await tx.query(
             `INSERT INTO order_items (
-               tenant_id, id, order_id, item_no, garment_type, note,
+               tenant_id, id, order_id, item_no, garment_type, brand, note,
                color, service_type, existing_damage, accessories, tag_no,
                rack_no, status, issue_kind, issue_note
              ) VALUES (
-               $1, $2, $3, $4, $5, $6,
-               $7, $8, $9, $10, $11,
+               $1, $2, $3, $4, $5, $6, $7,
+               $8, $9, $10, $11, $12,
                NULL, 'RECEIVED', NULL, NULL
              )`,
             [
@@ -317,6 +325,7 @@ export class OrderService {
               orderId,
               itemNo,
               spec.garment_type,
+              spec.brand ?? null,
               spec.note ?? null,
               spec.color ?? null,
               spec.service_type ?? null,
@@ -347,6 +356,7 @@ export class OrderService {
             order_id: orderId,
             item_no: itemNo,
             garment_type: spec.garment_type,
+            brand: spec.brand ?? null,
             note: spec.note ?? null,
             color: spec.color ?? null,
             service_type: spec.service_type ?? null,
@@ -378,6 +388,7 @@ export class OrderService {
           id: i.id,
           item_no: i.item_no,
           garment_type: i.garment_type,
+          brand: i.brand,
           color: i.color,
           service_type: i.service_type,
           existing_damage: i.existing_damage,
@@ -427,8 +438,26 @@ export class OrderService {
            ORDER BY o.received_at DESC`,
           [tenantId, startUtc, endUtc],
         );
-        rows = res.rows;
+        rows = [...res.rows].sort((a, b) => {
+          const aDone = a.status === 'PICKED_UP' || a.status === 'EXCEPTION_CLOSED' ? 1 : 0;
+          const bDone = b.status === 'PICKED_UP' || b.status === 'EXCEPTION_CLOSED' ? 1 : 0;
+          if (aDone !== bDone) return aDone - bDone;
+          return getPhoneTail4(a.phone).localeCompare(getPhoneTail4(b.phone));
+        });
       }
+    } else if (params.view === 'all') {
+      const res = await this.db.query<OrderRow & { phone: string }>(
+        `SELECT o.*, c.phone
+         FROM orders o
+         JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+         WHERE o.tenant_id = $1
+           AND o.status NOT IN ('PICKED_UP', 'EXCEPTION_CLOSED')
+         ORDER BY o.received_at DESC`,
+        [tenantId],
+      );
+      rows = [...res.rows].sort((a, b) =>
+        getPhoneTail4(a.phone).localeCompare(getPhoneTail4(b.phone)),
+      );
     } else if (params.view === 'ready' || params.view === 'overdue') {
       const res = await this.db.query<OrderRow & { phone: string }>(
         `SELECT o.*, c.phone
@@ -439,13 +468,30 @@ export class OrderService {
          ORDER BY o.ready_at ASC, o.received_at ASC`,
         [tenantId],
       );
-      rows =
-        params.view === 'overdue'
-          ? res.rows.filter(
-              (r) =>
-                calculateOverdueDays(r.status, r.expected_pickup_date, r.ready_at, now) >= 1,
-            )
-          : res.rows;
+      if (params.view === 'overdue') {
+        rows = res.rows.filter(
+          (r) => calculateOverdueDays(r.status, r.expected_pickup_date, r.ready_at, now) >= 1,
+        );
+      } else {
+        // Put overdue orders first inside the ready list so staff notice them immediately
+        rows = [...res.rows].sort((a, b) => {
+          const oa = calculateOverdueDays(a.status, a.expected_pickup_date, a.ready_at, now);
+          const ob = calculateOverdueDays(b.status, b.expected_pickup_date, b.ready_at, now);
+          if (oa !== ob) return ob - oa;
+          return 0;
+        });
+      }
+    } else if (params.view === 'completed') {
+      const res = await this.db.query<OrderRow & { phone: string }>(
+        `SELECT o.*, c.phone
+         FROM orders o
+         JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+         WHERE o.tenant_id = $1
+           AND o.status IN ('PICKED_UP', 'EXCEPTION_CLOSED')
+         ORDER BY COALESCE(o.picked_up_at, o.received_at) DESC`,
+        [tenantId],
+      );
+      rows = res.rows;
     }
 
     const total = rows.length;
@@ -459,6 +505,209 @@ export class OrderService {
       next_cursor: params.offset + sliced.length < total ? String(params.offset + sliced.length) : null,
       orders: summaries,
     };
+  }
+
+  public async getBillingStats(
+    tenantId: string,
+    range: 'today' | 'week' | 'month' | 'all',
+  ) {
+    const now = this.now();
+    const todayStr = formatStoreDate(now);
+    const { startUtc: todayStartUtc, endUtc: todayEndUtc } = getStoreDayBoundsUtc(todayStr);
+
+    let rows: Array<OrderRow & { phone: string }> = [];
+
+    if (range === 'all') {
+      const res = await this.db.query<OrderRow & { phone: string }>(
+        `SELECT o.*, c.phone
+         FROM orders o
+         JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+         WHERE o.tenant_id = $1
+         ORDER BY o.received_at DESC`,
+        [tenantId],
+      );
+      rows = res.rows;
+    } else {
+      let startUtc = todayStartUtc;
+      if (range === 'week') {
+        const [y, m, d] = todayStr.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d - 6));
+        const startDateStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+        startUtc = getStoreDayBoundsUtc(startDateStr).startUtc;
+      } else if (range === 'month') {
+        const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+        startUtc = getStoreDayBoundsUtc(monthStartStr).startUtc;
+      }
+      const res = await this.db.query<OrderRow & { phone: string }>(
+        `SELECT o.*, c.phone
+         FROM orders o
+         JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+         WHERE o.tenant_id = $1
+           AND o.received_at >= $2
+           AND o.received_at < $3
+         ORDER BY o.received_at DESC`,
+        [tenantId, startUtc, todayEndUtc],
+      );
+      rows = res.rows;
+    }
+
+    const orderIds = rows.map((r) => r.id);
+    const itemsRes =
+      orderIds.length > 0
+        ? await this.db.query<OrderItemRow>(
+            `SELECT * FROM order_items
+             WHERE tenant_id = $1 AND order_id = ANY($2::uuid[])`,
+            [tenantId, orderIds],
+          )
+        : { rows: [] as OrderItemRow[] };
+
+    const itemsByOrder = new Map<string, OrderItemRow[]>();
+    const garmentCounts = new Map<string, number>();
+    const brandCounts = new Map<string, number>();
+
+    for (const item of itemsRes.rows) {
+      const arr = itemsByOrder.get(item.order_id) || [];
+      arr.push(item);
+      itemsByOrder.set(item.order_id, arr);
+
+      garmentCounts.set(item.garment_type, (garmentCounts.get(item.garment_type) || 0) + 1);
+      if (item.brand && item.brand.trim()) {
+        const b = item.brand.trim();
+        brandCounts.set(b, (brandCounts.get(b) || 0) + 1);
+      }
+    }
+
+    let totalAmountFen = 0;
+    let settledOrders = 0;
+    let settledAmountFen = 0;
+    let openOrders = 0;
+    let openAmountFen = 0;
+    let totalItems = 0;
+
+    const dailyMap = new Map<
+      string,
+      {
+        date: string;
+        order_count: number;
+        item_count: number;
+        total_amount_fen: number;
+        settled_amount_fen: number;
+        open_amount_fen: number;
+      }
+    >();
+
+    for (const o of rows) {
+      const isDone = o.status === 'PICKED_UP' || o.status === 'EXCEPTION_CLOSED';
+      const itemCount = (itemsByOrder.get(o.id) || []).length;
+      const amt = Number(o.amount_fen) || 0;
+      totalAmountFen += amt;
+      totalItems += itemCount;
+
+      if (isDone) {
+        settledOrders++;
+        settledAmountFen += amt;
+      } else {
+        openOrders++;
+        openAmountFen += amt;
+      }
+
+      const dateKey = formatStoreDate(o.received_at);
+      const dayEntry = dailyMap.get(dateKey) || {
+        date: dateKey,
+        order_count: 0,
+        item_count: 0,
+        total_amount_fen: 0,
+        settled_amount_fen: 0,
+        open_amount_fen: 0,
+      };
+      dayEntry.order_count += 1;
+      dayEntry.item_count += itemCount;
+      dayEntry.total_amount_fen += amt;
+      if (isDone) dayEntry.settled_amount_fen += amt;
+      else dayEntry.open_amount_fen += amt;
+      dailyMap.set(dateKey, dayEntry);
+    }
+
+    const daily = Array.from(dailyMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+    const topGarments = Array.from(garmentCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+    const topBrands = Array.from(brandCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+    const summaries = await this.hydrateOrderSummaries(tenantId, rows.slice(0, 100), now);
+
+    return {
+      range,
+      summary: {
+        total_orders: rows.length,
+        total_items: totalItems,
+        total_amount_fen: totalAmountFen,
+        settled_orders: settledOrders,
+        settled_amount_fen: settledAmountFen,
+        open_orders: openOrders,
+        open_amount_fen: openAmountFen,
+        avg_order_fen: rows.length > 0 ? Math.round(totalAmountFen / rows.length) : 0,
+      },
+      daily,
+      top_garments: topGarments,
+      top_brands: topBrands,
+      orders: summaries,
+    };
+  }
+
+  public async getBillingQueryData(tenantId: string): Promise<BillingQueryOrderRecord[]> {
+    const now = this.now();
+    const res = await this.db.query<OrderRow & { phone: string }>(
+      `SELECT o.*, c.phone
+       FROM orders o
+       JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+       WHERE o.tenant_id = $1
+       ORDER BY o.received_at DESC`,
+      [tenantId],
+    );
+    const rows = res.rows;
+    if (rows.length === 0) return [];
+
+    const orderIds = rows.map((r) => r.id);
+    const itemsRes = await this.db.query<OrderItemRow>(
+      `SELECT * FROM order_items
+       WHERE tenant_id = $1 AND order_id = ANY($2::uuid[])
+       ORDER BY item_no ASC`,
+      [tenantId, orderIds],
+    );
+    const itemsByOrder = new Map<string, OrderItemRow[]>();
+    for (const item of itemsRes.rows) {
+      const arr = itemsByOrder.get(item.order_id) || [];
+      arr.push(item);
+      itemsByOrder.set(item.order_id, arr);
+    }
+
+    return rows.map((o) => {
+      const items = itemsByOrder.get(o.id) || [];
+      return {
+        id: o.id,
+        order_no: o.order_no,
+        customer_name: o.customer_name,
+        phone: o.phone,
+        phone_tail: getPhoneTail4(o.phone),
+        amount_fen: Number(o.amount_fen) || 0,
+        status: o.status,
+        received_at: toIso(o.received_at) || '',
+        received_date: formatStoreDate(o.received_at),
+        expected_pickup_date: formatStoreDate(o.expected_pickup_date),
+        picked_up_at: toIso(o.picked_up_at),
+        overdue_days: calculateOverdueDays(o.status, o.expected_pickup_date, o.ready_at, now),
+        items: items.map((i) => ({
+          garment_type: i.garment_type,
+          brand: i.brand ?? null,
+          service_type: i.service_type ?? null,
+        })),
+      };
+    });
   }
 
   public async searchOrders(
@@ -690,6 +939,7 @@ export class OrderService {
         id: i.id,
         item_no: i.item_no,
         garment_type: i.garment_type,
+        brand: i.brand ?? null,
         note: i.note,
         color: i.color,
         service_type: i.service_type,
@@ -1190,14 +1440,16 @@ export class OrderService {
       throw Errors.invalidInput('version 必须是正整数');
     }
     const itemIds = rawBody.item_ids;
-    if (!Array.isArray(itemIds) || itemIds.length === 0) {
-      throw Errors.invalidInput('请核对并提交全部应交衣物');
-    }
     const submittedIds = new Set<string>();
-    for (const id of itemIds) {
-      if (!isValidUuid(id)) throw Errors.invalidInput('item_ids 包含非法 ID');
-      if (submittedIds.has(id)) throw Errors.invalidInput('item_ids 不能重复');
-      submittedIds.add(id);
+    if (requireCode || itemIds !== undefined) {
+      if (!Array.isArray(itemIds) || itemIds.length === 0) {
+        throw Errors.invalidInput('请核对并提交全部应交衣物');
+      }
+      for (const id of itemIds) {
+        if (!isValidUuid(id)) throw Errors.invalidInput('item_ids 包含非法 ID');
+        if (submittedIds.has(id)) throw Errors.invalidInput('item_ids 不能重复');
+        submittedIds.add(id);
+      }
     }
 
     const now = this.now();
@@ -1226,18 +1478,22 @@ export class OrderService {
         [tenantId, orderId],
       );
       const allItems = itemsRes.rows;
-      if (order.status === 'ON_HOLD' || allItems.some((i) => i.issue_kind !== null)) {
+      if (requireCode && (order.status === 'ON_HOLD' || allItems.some((i) => i.issue_kind !== null))) {
         throw Errors.orderOnHold();
       }
 
       const deliverable = allItems.filter((i) => i.status !== 'EXCEPTION_CLOSED');
-      if (deliverable.length === 0 || deliverable.some((i) => i.status !== 'READY')) {
+      if (deliverable.length === 0) {
+        throw Errors.invalidTransition('无可交付衣物');
+      }
+      if (requireCode && deliverable.some((i) => i.status !== 'READY')) {
         throw Errors.invalidTransition('尚有衣物未洗好备齐，不能整单核销');
       }
 
       if (
-        submittedIds.size !== deliverable.length ||
-        deliverable.some((i) => !submittedIds.has(i.id))
+        (requireCode || submittedIds.size > 0) &&
+        (submittedIds.size !== deliverable.length ||
+          deliverable.some((i) => !submittedIds.has(i.id)))
       ) {
         throw Errors.invalidInput('核销件号必须与当前全部应交衣物完全一致');
       }
@@ -1250,7 +1506,7 @@ export class OrderService {
       for (const item of deliverable) {
         await tx.query(
           `UPDATE order_items
-           SET status = 'PICKED_UP', rack_no = NULL
+           SET status = 'PICKED_UP', rack_no = NULL, issue_kind = NULL, issue_note = NULL
            WHERE tenant_id = $1 AND id = $2`,
           [tenantId, item.id],
         );
@@ -1276,11 +1532,23 @@ export class OrderService {
              reason, from_rack_no, to_rack_no, resolution_kind
            ) VALUES (
              $1, $2, $3, $4, $5, $6,
-             'PICKUP', $7, 'READY', 'PICKED_UP',
-             NULL, NULL, 'READY', 'PICKED_UP',
-             NULL, $8, NULL, NULL
+             'PICKUP', $7, $8, 'PICKED_UP',
+             $9, NULL, $10, 'PICKED_UP',
+             NULL, $11, NULL, NULL
            )`,
-          [tenantId, generateUuid(), orderId, item.id, actorId, now, nextVersion, item.rack_no],
+          [
+            tenantId,
+            generateUuid(),
+            orderId,
+            item.id,
+            actorId,
+            now,
+            nextVersion,
+            item.status,
+            item.issue_kind,
+            order.status,
+            item.rack_no,
+          ],
         );
       }
 
@@ -1496,9 +1764,9 @@ export class OrderService {
 
     const statusLabelMap: Record<OrderStatus, string> = {
       RECEIVED: '已收衣',
-      WASHING: '洗涤中',
-      READY: '已洗好可取',
-      PICKED_UP: '已取走',
+      WASHING: '已洗待整',
+      READY: '待取',
+      PICKED_UP: '已完成',
       ON_HOLD: '请联系门店',
       EXCEPTION_CLOSED: '已单独处理',
     };
@@ -1523,9 +1791,9 @@ export class OrderService {
           : i.status === 'EXCEPTION_CLOSED'
             ? '已单独处理'
             : i.status === 'READY'
-              ? '已洗好'
+              ? '待取'
               : i.status === 'WASHING'
-                ? '洗涤中'
+                ? '已洗待整'
                 : i.status === 'PICKED_UP'
                   ? '已取走'
                   : '已收衣',
@@ -1557,11 +1825,13 @@ export class OrderService {
       const items = byOrder.get(o.id) || [];
       const agg = aggregateOrderStatus(items);
       const racks = Array.from(new Set(items.map((i) => i.rack_no).filter(Boolean))) as string[];
+      const tags = Array.from(new Set(items.map((i) => i.tag_no).filter(Boolean))) as string[];
       return {
         id: o.id,
         order_no: o.order_no,
         customer_name: o.customer_name,
         phone: o.phone,
+        phone_tail: getPhoneTail4(o.phone),
         amount_fen: o.amount_fen,
         amount_label: 'receivable',
         status: o.status,
@@ -1576,6 +1846,7 @@ export class OrderService {
         deliverable_count: agg.deliverableCount,
         exception_closed_count: agg.exceptionClosedCount,
         rack_nos: racks,
+        tag_nos: tags,
         allowed_actions: computeOrderAllowedActions(items),
       };
     });

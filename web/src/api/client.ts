@@ -39,6 +39,7 @@ export interface OrderItemDetail {
   id: string;
   item_no: number;
   garment_type: string;
+  brand: string | null;
   note: string | null;
   color: string | null;
   service_type: string | null;
@@ -65,6 +66,7 @@ export interface OrderSummary {
   order_no: string;
   customer_name: string;
   phone: string;
+  phone_tail?: string;
   amount_fen: number;
   amount_label: string;
   status: 'RECEIVED' | 'WASHING' | 'READY' | 'PICKED_UP' | 'ON_HOLD' | 'EXCEPTION_CLOSED';
@@ -79,6 +81,7 @@ export interface OrderSummary {
   deliverable_count: number;
   exception_closed_count: number;
   rack_nos: string[];
+  tag_nos?: string[];
   allowed_actions: OrderAllowedActions;
 }
 
@@ -177,10 +180,123 @@ export interface AiNoteTagResponse {
   warning?: string;
 }
 
+export interface AiVoiceOrderItemDraft {
+  garment_type: string;
+  quantity: number;
+  brand: string;
+  service_type: '干洗' | '水洗' | '精洗' | '熨烫';
+  note: string;
+}
+
+export interface AiVoiceOrderResponse {
+  source: 'llm' | 'deterministic_rules' | 'fallback_manual';
+  customer_name: string | null;
+  phone: string | null;
+  phone_tail: string | null;
+  amount_yuan: string | null;
+  expected_pickup_date: string | null;
+  items: AiVoiceOrderItemDraft[];
+  missing_fields: string[];
+  raw_text: string;
+  warning?: string;
+}
+
+export interface BillingStatsResponse {
+  range: 'today' | 'week' | 'month' | 'all';
+  summary: {
+    total_orders: number;
+    total_items: number;
+    total_amount_fen: number;
+    settled_orders: number;
+    settled_amount_fen: number;
+    open_orders: number;
+    open_amount_fen: number;
+    avg_order_fen: number;
+  };
+  daily: Array<{
+    date: string;
+    order_count: number;
+    item_count: number;
+    total_amount_fen: number;
+    settled_amount_fen: number;
+    open_amount_fen: number;
+  }>;
+  top_garments: Array<{ name: string; count: number }>;
+  top_brands: Array<{ name: string; count: number }>;
+  orders: OrderSummary[];
+}
+
+export interface AiBillingQueryResponse {
+  source: 'llm' | 'deterministic_rules';
+  question: string;
+  range_label: string;
+  answer: string;
+  metrics: Array<{
+    label: string;
+    value: string;
+    tone?: 'blue' | 'emerald' | 'orange' | 'neutral';
+  }>;
+  matched_orders: Array<{
+    id: string;
+    order_no: string;
+    customer_name: string;
+    phone: string;
+    phone_tail: string;
+    amount_fen: number;
+    status: string;
+    item_count: number;
+    received_date: string;
+    expected_pickup_date: string;
+  }>;
+}
+
+const API_BASE_STORAGE_KEY = 'laundry_api_base_url_v1';
+
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export function getApiBaseUrl(): string {
+  try {
+    const saved = window.localStorage.getItem(API_BASE_STORAGE_KEY);
+    if (saved && saved.trim()) return normalizeBaseUrl(saved);
+  } catch {
+    // ignore
+  }
+  const envBase =
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '';
+  if (envBase.trim()) return normalizeBaseUrl(envBase);
+  return '';
+}
+
+export function setApiBaseUrl(raw: string): string {
+  const normalized = normalizeBaseUrl(raw);
+  try {
+    if (normalized) {
+      window.localStorage.setItem(API_BASE_STORAGE_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(API_BASE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  return normalized;
+}
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(resolveApiUrl(path), {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
@@ -189,7 +305,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...init,
     });
   } catch {
-    throw new ApiClientError(0, 'NETWORK_ERROR', '网络连接中断，当前操作尚未提交成功，请恢复网络后重试');
+    throw new ApiClientError(0, 'NETWORK_ERROR', '网络连接中断或未连接同步服务器，请检查网络或右上角「同步设置」');
   }
 
   let data: unknown = null;
@@ -212,6 +328,13 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  async testConnection(rawBaseUrl: string) {
+    const base = normalizeBaseUrl(rawBaseUrl);
+    const target = base ? `${base}/api/v1/health` : '/api/v1/health';
+    const res = await fetch(target, { credentials: 'include' });
+    if (!res.ok) throw new Error(`服务器返回异常 (${res.status})`);
+    return (await res.json()) as { ok: boolean; driver: string };
+  },
   login(username: string, password: string) {
     return apiFetch<{ staff: StaffProfile }>('/api/v1/auth/login', {
       method: 'POST',
@@ -241,9 +364,8 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  listOrders(view: 'today' | 'ready' | 'overdue', carryOver = false) {
-    const qs = new URLSearchParams({ view });
-    if (view === 'today' && carryOver) qs.set('carry_over', 'true');
+  listOrders(view: 'today' | 'all' | 'ready' | 'overdue' | 'completed', limit = 100) {
+    const qs = new URLSearchParams({ view, limit: String(limit) });
     return apiFetch<{
       view: string;
       carry_over: boolean;
@@ -372,6 +494,22 @@ export const api = {
     return apiFetch<AiNoteTagResponse>('/api/v1/staff/ai/note-tags', {
       method: 'POST',
       body: JSON.stringify({ items, text }),
+    });
+  },
+  aiVoiceOrder(text: string, knownBrands: string[], today: string) {
+    return apiFetch<AiVoiceOrderResponse>('/api/v1/staff/ai/voice-order', {
+      method: 'POST',
+      body: JSON.stringify({ text, known_brands: knownBrands, today }),
+    });
+  },
+  getBillingStats(range: 'today' | 'week' | 'month' | 'all') {
+    const qs = new URLSearchParams({ range });
+    return apiFetch<BillingStatsResponse>(`/api/v1/staff/stats/billing?${qs.toString()}`);
+  },
+  aiBillingQuery(question: string, today: string) {
+    return apiFetch<AiBillingQueryResponse>('/api/v1/staff/ai/billing-query', {
+      method: 'POST',
+      body: JSON.stringify({ question, today }),
     });
   },
   publicLookup(payload: {

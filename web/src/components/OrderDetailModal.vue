@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import { Camera, CheckCircle2, Trash2 } from 'lucide-vue-next';
+import { api, ApiClientError, resolveApiUrl, type OrderDetail, type OrderItemDetail, type OrderPhotoMeta } from '../api/client';
 import {
-  AlertTriangle,
-  Camera,
-  CheckCircle2,
-  MapPin,
-  RotateCcw,
-  Trash2,
-} from 'lucide-vue-next';
-import { api, ApiClientError, type OrderDetail, type OrderItemDetail, type OrderPhotoMeta } from '../api/client';
-import { formatFenToYuan, formatShanghaiDateTime } from '../utils/money';
+  computeGarmentTagNo,
+  formatFenToYuan,
+  formatShanghaiDateTime,
+  getPhoneTail4,
+} from '../utils/money';
 import DraggableWindow from './DraggableWindow.vue';
 import StatusPill from './StatusPill.vue';
 import WatermarkCameraBox, { type PendingWatermarkPhoto } from './WatermarkCameraBox.vue';
@@ -30,18 +28,8 @@ const errorMsg = ref('');
 const infoMsg = ref('');
 const showTimeline = ref(false);
 
-// Separate 2nd-level DraggableWindow for item sub-actions (no stacked forms!)
-const activeItemAction = ref<{
-  kind: 'MARK_READY' | 'MOVE_RACK' | 'REWASH' | 'REPORT_ISSUE' | 'RESOLVE_ISSUE' | 'ADD_PHOTO';
-  item: OrderItemDetail;
-} | null>(null);
-const rackInput = ref('');
-const reasonInput = ref('');
-const issueKind = ref<'DAMAGED' | 'MISSING'>('DAMAGED');
-const resolveAction = ref<'RESUME' | 'CLOSE_EXCEPTION'>('RESUME');
-const resolutionKind = ref('线下协商已处理');
+const photoTargetItem = ref<OrderItemDetail | null>(null);
 const pendingPhotos = ref<PendingWatermarkPhoto[]>([]);
-
 const viewingPhoto = ref<OrderPhotoMeta | null>(null);
 
 async function load() {
@@ -58,33 +46,28 @@ async function load() {
 
 onMounted(load);
 
-const isTerminal = () =>
-  detail.value?.status === 'PICKED_UP' || detail.value?.status === 'EXCEPTION_CLOSED';
+const isSettled = computed(
+  () => detail.value?.status === 'PICKED_UP' || detail.value?.status === 'EXCEPTION_CLOSED',
+);
 
-async function quickStartWash(itemIds: string[]) {
-  if (!detail.value || itemIds.length === 0) return;
-  busy.value = true;
-  errorMsg.value = '';
-  try {
-    await api.transitionItems(detail.value.id, {
-      action: 'START_WASH',
-      item_ids: itemIds,
-      version: detail.value.version,
-    });
-    infoMsg.value = `已开始洗涤 ${itemIds.length} 件`;
-    await load();
-    emit('updated');
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '操作失败';
-  } finally {
-    busy.value = false;
-  }
+const phoneTail = computed(() => (detail.value ? getPhoneTail4(detail.value.phone) : ''));
+
+function displayTagNo(item: OrderItemDetail, idx: number): string {
+  if (item.tag_no) return item.tag_no;
+  if (!detail.value) return '';
+  return computeGarmentTagNo(detail.value.phone, idx, detail.value.items.length);
 }
 
-async function confirmDirectPickup() {
-  if (!detail.value) return;
+async function confirmDirectSettle() {
+  if (!detail.value || isSettled.value) return;
   const deliverable = detail.value.items.filter((i) => i.status !== 'EXCEPTION_CLOSED');
-  if (!window.confirm(`确认交付 ${detail.value.customer_name} 的 ${deliverable.length} 件衣物吗？`)) return;
+  if (
+    !window.confirm(
+      `确认尾号 ${phoneTail.value}（${detail.value.customer_name}）的 ${deliverable.length} 件衣物已取走并结单吗？`,
+    )
+  ) {
+    return;
+  }
   busy.value = true;
   errorMsg.value = '';
   try {
@@ -92,96 +75,45 @@ async function confirmDirectPickup() {
       version: detail.value.version,
       item_ids: deliverable.map((i) => i.id),
     });
-    infoMsg.value = `已确认取走 ${deliverable.length} 件`;
+    infoMsg.value = `已结单（共 ${deliverable.length} 件）`;
     await load();
     emit('updated');
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '确认取衣失败';
+    errorMsg.value = err instanceof Error ? err.message : '结单失败';
   } finally {
     busy.value = false;
   }
 }
 
-function openItemAction(
-  kind: 'MARK_READY' | 'MOVE_RACK' | 'REWASH' | 'REPORT_ISSUE' | 'RESOLVE_ISSUE' | 'ADD_PHOTO',
-  item: OrderItemDetail,
-) {
-  activeItemAction.value = { kind, item };
-  rackInput.value = item.rack_no || '';
-  reasonInput.value = '';
+function openAddPhoto(item: OrderItemDetail) {
+  photoTargetItem.value = item;
   pendingPhotos.value = [];
   errorMsg.value = '';
 }
 
-async function submitItemAction() {
-  if (!detail.value || !activeItemAction.value) return;
-  const { kind, item } = activeItemAction.value;
+async function submitPhotos() {
+  if (!detail.value || !photoTargetItem.value) return;
+  if (pendingPhotos.value.length === 0) {
+    errorMsg.value = '请先拍照或选择图片';
+    return;
+  }
   busy.value = true;
   errorMsg.value = '';
   try {
-    if (kind === 'MARK_READY') {
-      await api.transitionItems(detail.value.id, {
-        action: 'MARK_READY',
-        item_ids: [item.id],
-        version: detail.value.version,
-        rack_no: rackInput.value.trim() || undefined,
+    for (const p of pendingPhotos.value) {
+      await api.uploadItemPhoto(detail.value.id, photoTargetItem.value.id, {
+        image_base64: p.watermarkedDataUrl,
+        garment_detail: p.garmentDetail,
+        watermark_text: p.watermarkText,
+        taken_at: p.takenAtIso,
       });
-      infoMsg.value = `第 ${item.item_no} 件已标记洗好`;
-    } else if (kind === 'MOVE_RACK') {
-      await api.transitionItems(detail.value.id, {
-        action: 'MOVE_RACK',
-        item_ids: [item.id],
-        version: detail.value.version,
-        rack_no: rackInput.value.trim(),
-      });
-      infoMsg.value = `第 ${item.item_no} 件已移库至 ${rackInput.value.trim()}`;
-    } else if (kind === 'REWASH') {
-      await api.transitionItems(detail.value.id, {
-        action: 'REWASH',
-        item_ids: [item.id],
-        version: detail.value.version,
-        reason: reasonInput.value.trim(),
-      });
-      infoMsg.value = `第 ${item.item_no} 件已退回返洗`;
-    } else if (kind === 'REPORT_ISSUE') {
-      await api.reportIssue(detail.value.id, {
-        item_id: item.id,
-        issue_kind: issueKind.value,
-        reason: reasonInput.value.trim(),
-        version: detail.value.version,
-      });
-      infoMsg.value = `第 ${item.item_no} 件已标记异常挂起`;
-    } else if (kind === 'RESOLVE_ISSUE') {
-      await api.resolveIssue(detail.value.id, {
-        item_id: item.id,
-        action: resolveAction.value,
-        reason: reasonInput.value.trim(),
-        resolution_kind: resolveAction.value === 'CLOSE_EXCEPTION' ? resolutionKind.value.trim() : undefined,
-        version: detail.value.version,
-      });
-      infoMsg.value = resolveAction.value === 'RESUME' ? '已解除异常' : '已异常结案';
-    } else if (kind === 'ADD_PHOTO') {
-      if (pendingPhotos.value.length === 0) {
-        errorMsg.value = '请先拍照或选择图片';
-        busy.value = false;
-        return;
-      }
-      for (const p of pendingPhotos.value) {
-        await api.uploadItemPhoto(detail.value.id, item.id, {
-          image_base64: p.watermarkedDataUrl,
-          garment_detail: p.garmentDetail,
-          watermark_text: p.watermarkText,
-          taken_at: p.takenAtIso,
-        });
-      }
-      infoMsg.value = `已上传 ${pendingPhotos.value.length} 张水印存证照片`;
     }
-
-    activeItemAction.value = null;
+    infoMsg.value = `已上传 ${pendingPhotos.value.length} 张水印存证照片`;
+    photoTargetItem.value = null;
     await load();
     emit('updated');
   } catch (err) {
-    errorMsg.value = err instanceof ApiClientError ? err.message : '操作失败，请重试';
+    errorMsg.value = err instanceof ApiClientError ? err.message : '上传失败，请重试';
   } finally {
     busy.value = false;
   }
@@ -205,14 +137,11 @@ async function deleteServerPhoto(item: OrderItemDetail, photo: OrderPhotoMeta) {
 
 const ACTION_LABELS: Record<string, string> = {
   RECEIVE: '收衣登记',
-  START_WASH: '开始洗涤',
-  MARK_READY: '洗好上架',
-  REWASH: '交付前返洗',
-  MOVE_RACK: '移库换架',
-  REPORT_ISSUE: '报异常挂起',
-  RESUME: '解除异常',
-  CLOSE_EXCEPTION: '异常结案',
-  PICKUP: '取衣核销',
+  START_WASH: '状态更新',
+  MARK_READY: '状态更新',
+  REWASH: '返洗',
+  MOVE_RACK: '换位',
+  PICKUP: '结单取走',
 };
 </script>
 
@@ -221,7 +150,7 @@ const ACTION_LABELS: Record<string, string> = {
     <!-- Main Draggable Order Detail Window -->
     <DraggableWindow
       title="订单详情"
-      :subtitle="detail ? `${detail.order_no} · 可拖动` : '加载中'"
+      :subtitle="detail ? `尾号 ${phoneTail} · ${detail.order_no} · 可拖动` : '加载中'"
       :width="620"
       :z-index="65"
       @close="emit('close')"
@@ -238,16 +167,14 @@ const ACTION_LABELS: Record<string, string> = {
       <template v-else-if="detail">
         <div class="card" style="margin-top: 0;">
           <div class="row-between">
-            <div>
-              <div style="font-size: 18px; font-weight: 800;">{{ detail.customer_name }}</div>
-              <div class="muted tabular-nums">{{ detail.phone }}</div>
-            </div>
-            <div style="text-align: right;">
-              <StatusPill :status="detail.status" />
-              <div v-if="detail.overdue_days > 0" style="margin-top: 4px;">
-                <span class="pill pill-overdue">逾期 {{ detail.overdue_days }} 天</span>
+            <div class="row-gap">
+              <span class="tail-hero tabular-nums">{{ phoneTail }}</span>
+              <div>
+                <div style="font-size: 18px; font-weight: 800;">{{ detail.customer_name }}</div>
+                <div class="muted tabular-nums">{{ detail.phone }}</div>
               </div>
             </div>
+            <StatusPill :status="detail.status" />
           </div>
 
           <div class="detail-metrics">
@@ -260,29 +187,20 @@ const ACTION_LABELS: Record<string, string> = {
               <strong class="tabular-nums">{{ detail.expected_pickup_date }}</strong>
             </div>
             <div>
-              <span class="muted">备齐进度</span>
-              <strong>{{ detail.ready_count }} / {{ detail.deliverable_count }} 件</strong>
+              <span class="muted">衣物数量</span>
+              <strong>共 {{ detail.items.length }} 件</strong>
             </div>
           </div>
 
           <div class="row-gap" style="margin-top: 12px; flex-wrap: wrap;">
             <button
-              v-if="detail.allowed_actions.start_wash_item_ids.length > 0"
-              type="button"
-              class="btn btn-primary btn-sm"
-              :disabled="busy"
-              @click="quickStartWash(detail.allowed_actions.start_wash_item_ids)"
-            >
-              一键开洗 {{ detail.allowed_actions.start_wash_item_ids.length }} 件
-            </button>
-            <button
-              v-if="detail.can_pickup"
+              v-if="!isSettled"
               type="button"
               class="btn btn-success btn-sm"
               :disabled="busy"
-              @click="confirmDirectPickup"
+              @click="confirmDirectSettle"
             >
-              <CheckCircle2 :size="16" /> 确认已取走（{{ detail.deliverable_count }} 件）
+              <CheckCircle2 :size="16" /> 确认取走结单（{{ detail.items.length }} 件）
             </button>
             <button
               type="button"
@@ -297,23 +215,22 @@ const ACTION_LABELS: Record<string, string> = {
         <div class="card">
           <h3 class="section-title">衣物清单与水印照片（{{ detail.items.length }} 件）</h3>
 
-          <div v-for="item in detail.items" :key="item.id" class="item-block">
+          <div v-for="(item, idx) in detail.items" :key="item.id" class="item-block">
             <div class="row-between">
-              <div class="row-gap">
-                <strong>#{{ item.item_no }} {{ item.garment_type }}</strong>
-                <span v-if="item.color" class="muted">{{ item.color }}</span>
-                <span v-if="item.rack_no" class="pill pill-rack">{{ item.rack_no }}</span>
+              <div class="row-gap" style="flex-wrap: wrap;">
+                <span v-if="displayTagNo(item, idx)" class="pill pill-rack tabular-nums">{{ displayTagNo(item, idx) }}</span>
+                <strong style="font-size: 16px;">#{{ item.item_no }} {{ item.garment_type }}</strong>
+                <span v-if="item.brand" class="item-attr-chip brand">{{ item.brand }}</span>
+                <span v-if="item.service_type" class="item-attr-chip">{{ item.service_type }}</span>
+                <span v-if="item.color" class="item-attr-chip">{{ item.color }}</span>
               </div>
-              <StatusPill :status="item.issue_kind ? 'ON_HOLD' : item.status" />
+              <StatusPill :status="item.status" />
             </div>
 
             <div class="item-meta-lines">
+              <div v-if="item.note">备注：{{ item.note }}</div>
               <div v-if="item.existing_damage">旧损：{{ item.existing_damage }}</div>
               <div v-if="item.accessories">附件：{{ item.accessories }}</div>
-              <div v-if="item.note">备注：{{ item.note }}</div>
-              <div v-if="item.issue_kind" style="color: var(--accent-rose); font-weight: 700;">
-                异常：{{ item.issue_note }}
-              </div>
             </div>
 
             <div v-if="item.photos && item.photos.length > 0" class="saved-photo-row">
@@ -323,69 +240,18 @@ const ACTION_LABELS: Record<string, string> = {
                 class="saved-photo-chip"
                 @click="viewingPhoto = photo"
               >
-                <img :src="photo.file_url" alt="水印存证照" class="saved-photo-img" />
+                <img :src="resolveApiUrl(photo.file_url)" alt="水印存证照" class="saved-photo-img" />
                 <div class="saved-photo-cap">{{ photo.garment_detail }}</div>
               </div>
             </div>
 
-            <div class="item-btn-row" v-if="!isTerminal()">
+            <div class="item-btn-row" v-if="!isSettled">
               <button
-                v-if="item.status === 'RECEIVED' && !item.issue_kind"
-                type="button"
-                class="btn btn-soft btn-sm"
-                :disabled="busy"
-                @click="quickStartWash([item.id])"
-              >
-                开洗
-              </button>
-              <button
-                v-if="item.status === 'WASHING' && !item.issue_kind"
-                type="button"
-                class="btn btn-success btn-sm"
-                @click="openItemAction('MARK_READY', item)"
-              >
-                标记洗好
-              </button>
-              <button
-                v-if="item.status === 'READY' && !item.issue_kind"
                 type="button"
                 class="btn btn-outline btn-sm"
-                @click="openItemAction('MOVE_RACK', item)"
-              >
-                <MapPin :size="14" /> 移库
-              </button>
-              <button
-                v-if="item.status === 'READY' && !item.issue_kind"
-                type="button"
-                class="btn btn-outline btn-sm"
-                @click="openItemAction('REWASH', item)"
-              >
-                <RotateCcw :size="14" /> 返洗
-              </button>
-              <button
-                v-if="!item.issue_kind && item.status !== 'EXCEPTION_CLOSED' && item.status !== 'PICKED_UP'"
-                type="button"
-                class="btn btn-outline btn-sm"
-                @click="openItemAction('ADD_PHOTO', item)"
+                @click="openAddPhoto(item)"
               >
                 <Camera :size="14" /> 补拍水印照
-              </button>
-              <button
-                v-if="!item.issue_kind && item.status !== 'EXCEPTION_CLOSED' && item.status !== 'PICKED_UP'"
-                type="button"
-                class="btn btn-outline btn-sm"
-                style="color: var(--accent-rose);"
-                @click="openItemAction('REPORT_ISSUE', item)"
-              >
-                <AlertTriangle :size="14" /> 报异常
-              </button>
-              <button
-                v-if="item.issue_kind"
-                type="button"
-                class="btn btn-amber btn-sm"
-                @click="openItemAction('RESOLVE_ISSUE', item)"
-              >
-                处理异常
               </button>
             </div>
           </div>
@@ -393,84 +259,31 @@ const ACTION_LABELS: Record<string, string> = {
       </template>
     </DraggableWindow>
 
-    <!-- 2nd-Level Draggable Window: Single-Item Action Popup -->
+    <!-- 2nd-Level Draggable Window: Add Watermark Photo -->
     <DraggableWindow
-      v-if="activeItemAction && detail"
-      :title="`#${activeItemAction.item.item_no} ${activeItemAction.item.garment_type}`"
-      :subtitle="
-        activeItemAction.kind === 'MARK_READY'
-          ? '标记洗好上架'
-          : activeItemAction.kind === 'MOVE_RACK'
-            ? '移库换架'
-            : activeItemAction.kind === 'REWASH'
-              ? '单件返洗'
-              : activeItemAction.kind === 'REPORT_ISSUE'
-                ? '报异常挂起'
-                : activeItemAction.kind === 'RESOLVE_ISSUE'
-                  ? '处理异常'
-                  : '补拍水印存证照'
-      "
+      v-if="photoTargetItem && detail"
+      :title="`#${photoTargetItem.item_no} ${photoTargetItem.garment_type}`"
+      subtitle="补拍水印存证照"
       :width="480"
       :z-index="75"
       :offset-x="24"
       :offset-y="20"
-      @close="activeItemAction = null"
+      @close="photoTargetItem = null"
     >
-      <template v-if="activeItemAction.kind === 'MARK_READY' || activeItemAction.kind === 'MOVE_RACK'">
-        <label class="field-label">
-          {{ activeItemAction.kind === 'MARK_READY' ? '货架号（选填，如 A-12）' : '新货架号（必填，如 K-05）' }}
-        </label>
-        <input v-model="rackInput" class="input" placeholder="如：A-12" />
-      </template>
-
-      <template v-else-if="activeItemAction.kind === 'REWASH'">
-        <label class="field-label">返洗原因（必填）</label>
-        <input v-model="reasonInput" class="input" placeholder="如：袖口油点仍有残留" />
-      </template>
-
-      <template v-else-if="activeItemAction.kind === 'REPORT_ISSUE'">
-        <div class="chip-row" style="margin-bottom: 10px;">
-          <button type="button" class="chip" :class="{ active: issueKind === 'DAMAGED' }" @click="issueKind = 'DAMAGED'">
-            疑似新损伤
-          </button>
-          <button type="button" class="chip" :class="{ active: issueKind === 'MISSING' }" @click="issueKind = 'MISSING'">
-            暂未找到 / 丢失
-          </button>
-        </div>
-        <label class="field-label">异常说明（必填）</label>
-        <input v-model="reasonInput" class="input" placeholder="请说明具体情况" />
-      </template>
-
-      <template v-else-if="activeItemAction.kind === 'RESOLVE_ISSUE'">
-        <div class="chip-row" style="margin-bottom: 10px;">
-          <button type="button" class="chip" :class="{ active: resolveAction === 'RESUME' }" @click="resolveAction = 'RESUME'">
-            解除异常恢复原进度
-          </button>
-          <button type="button" class="chip" :class="{ active: resolveAction === 'CLOSE_EXCEPTION' }" @click="resolveAction = 'CLOSE_EXCEPTION'">
-            异常结案（不再交付）
-          </button>
-        </div>
-        <template v-if="resolveAction === 'CLOSE_EXCEPTION'">
-          <label class="field-label">结案结果</label>
-          <input v-model="resolutionKind" class="input" style="margin-bottom: 8px;" />
-        </template>
-        <label class="field-label">处理说明（必填）</label>
-        <input v-model="reasonInput" class="input" placeholder="如：已找到衣物" />
-      </template>
-
-      <template v-else-if="activeItemAction.kind === 'ADD_PHOTO'">
-        <WatermarkCameraBox
-          :customer-name="detail.customer_name"
-          :phone="detail.phone"
-          :default-detail="`${activeItemAction.item.garment_type}${activeItemAction.item.note ? '，' + activeItemAction.item.note : ''}`"
-          :photos="pendingPhotos"
-          @update:photos="pendingPhotos = $event"
-        />
-      </template>
-
+      <WatermarkCameraBox
+        :customer-name="detail.customer_name"
+        :phone="detail.phone"
+        :default-detail="
+          [photoTargetItem.brand, photoTargetItem.garment_type, photoTargetItem.note]
+            .filter(Boolean)
+            .join('，')
+        "
+        :photos="pendingPhotos"
+        @update:photos="pendingPhotos = $event"
+      />
       <template #footer>
-        <button type="button" class="btn btn-primary btn-block" :disabled="busy" @click="submitItemAction">
-          {{ busy ? '提交中...' : '确认提交' }}
+        <button type="button" class="btn btn-primary btn-block" :disabled="busy" @click="submitPhotos">
+          {{ busy ? '提交中...' : '保存水印照' }}
         </button>
       </template>
     </DraggableWindow>
@@ -507,7 +320,7 @@ const ACTION_LABELS: Record<string, string> = {
       @close="viewingPhoto = null"
     >
       <img
-        :src="viewingPhoto.file_url"
+        :src="resolveApiUrl(viewingPhoto.file_url)"
         alt="水印存证照"
         style="width: 100%; max-height: 54dvh; object-fit: contain; border-radius: 10px; background: #0F172A; display: block;"
       />
@@ -516,11 +329,11 @@ const ACTION_LABELS: Record<string, string> = {
       </div>
       <template #footer>
         <div class="row-gap">
-          <a :href="viewingPhoto.file_url" download class="btn btn-primary" style="flex: 1; text-decoration: none;">
+          <a :href="resolveApiUrl(viewingPhoto.file_url)" download class="btn btn-primary" style="flex: 1; text-decoration: none;">
             下载照片
           </a>
           <button
-            v-if="!isTerminal()"
+            v-if="!isSettled"
             type="button"
             class="btn btn-danger"
             @click="
@@ -539,6 +352,31 @@ const ACTION_LABELS: Record<string, string> = {
 </template>
 
 <style scoped>
+.tail-hero {
+  background: #132238;
+  color: #FFFFFF;
+  font-weight: 800;
+  font-size: 19px;
+  padding: 5px 12px;
+  border-radius: 10px;
+}
+
+.item-attr-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 7px;
+  background: #EEF3FA;
+  color: #1E324F;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.item-attr-chip.brand {
+  background: #E8EEFF;
+  color: #2B3FB5;
+}
+
 .detail-metrics {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

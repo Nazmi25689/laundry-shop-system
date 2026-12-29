@@ -1,0 +1,24 @@
+{
+  "name": "洁净小铺 · 干洗店管理系统",
+  "short_name": "洁净小铺",
+  "description": "收衣开单、语音录单、水印拍照、尾号结单与账单数据双端同步软件",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F6F8FB",
+  "theme_color": "#1668E3",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

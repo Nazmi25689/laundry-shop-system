@@ -44,6 +44,16 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
+export function formatShanghaiDate(date: Date | string = new Date()): string {
+  const d = typeof date === 'string' ? new Date(date) : date;
+  const shanghaiMs = d.getTime() + 8 * 60 * 60 * 1000;
+  const s = new Date(shanghaiMs);
+  const y = s.getUTCFullYear();
+  const m = String(s.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(s.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export function formatShanghaiDateTime(date: Date | string = new Date()): string {
   const d = typeof date === 'string' ? new Date(date) : date;
   const shanghaiMs = d.getTime() + 8 * 60 * 60 * 1000;
@@ -54,6 +64,18 @@ export function formatShanghaiDateTime(date: Date | string = new Date()): string
   const hh = String(s.getUTCHours()).padStart(2, '0');
   const mm = String(s.getUTCMinutes()).padStart(2, '0');
   return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+export function getPhoneTail4(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.slice(-4);
+}
+
+export function computeGarmentTagNo(phone: string, index: number, totalCount: number): string {
+  const tail = getPhoneTail4(phone);
+  if (!tail) return '';
+  return totalCount > 1 ? `${tail}-${index + 1}` : tail;
 }
 
 export function generateRequestUuid(): string {

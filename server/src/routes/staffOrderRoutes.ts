@@ -29,8 +29,14 @@ export function createStaffOrderRouter(
   router.get('/orders', async (req: AuthedRequest, res, next) => {
     try {
       const rawView = String(req.query.view || 'today');
-      if (rawView !== 'today' && rawView !== 'ready' && rawView !== 'overdue') {
-        throw Errors.invalidInput('view 参数仅支持 today、ready 或 overdue');
+      if (
+        rawView !== 'today' &&
+        rawView !== 'all' &&
+        rawView !== 'ready' &&
+        rawView !== 'overdue' &&
+        rawView !== 'completed'
+      ) {
+        throw Errors.invalidInput('view 参数仅支持 today、all、ready、overdue 或 completed');
       }
       const carryOver = String(req.query.carry_over || 'false').toLowerCase() === 'true';
       if (carryOver && rawView !== 'today') {
@@ -45,6 +51,20 @@ export function createStaffOrderRouter(
         limit,
         offset,
       });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/stats/billing', async (req: AuthedRequest, res, next) => {
+    try {
+      const rawRange = String(req.query.range || 'today');
+      if (rawRange !== 'today' && rawRange !== 'week' && rawRange !== 'month' && rawRange !== 'all') {
+        throw Errors.invalidInput('range 参数仅支持 today、week、month 或 all');
+      }
+      const result = await orderService.getBillingStats(req.staff!.tenantId, rawRange);
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(result);
     } catch (err) {

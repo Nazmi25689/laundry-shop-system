@@ -18,10 +18,8 @@ const errorMsg = ref('');
 const result = ref<PublicOrderLookupResult | null>(null);
 
 const STEPS = [
-  { key: 'RECEIVED', label: '已收衣' },
-  { key: 'WASHING', label: '洗涤中' },
-  { key: 'READY', label: '已洗好可取' },
-  { key: 'PICKED_UP', label: '已取走' },
+  { key: 'RECEIVED', label: '未结单' },
+  { key: 'PICKED_UP', label: '已结单' },
 ];
 
 const activeStepIndex = computed(() => {

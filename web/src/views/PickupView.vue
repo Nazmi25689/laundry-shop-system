@@ -2,46 +2,61 @@
 import { computed, onMounted, ref } from 'vue';
 import { CheckCircle2, PackageCheck, RefreshCw, Search } from 'lucide-vue-next';
 import { api, type OrderDetail, type OrderSummary } from '../api/client';
-import { formatFenToYuan, formatShanghaiDateTime } from '../utils/money';
+import {
+  computeGarmentTagNo,
+  formatFenToYuan,
+  formatShanghaiDateTime,
+  getPhoneTail4,
+  getTodayStoreDate,
+} from '../utils/money';
 import StatusPill from '../components/StatusPill.vue';
 import OrderDetailModal from '../components/OrderDetailModal.vue';
 
+const todayStr = getTodayStoreDate();
 const keyword = ref('');
-const readyOrders = ref<OrderSummary[]>([]);
+const openOrders = ref<OrderSummary[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const doneBanner = ref('');
 
-// Expanded order detail for confirming pickup
 const activeDetail = ref<OrderDetail | null>(null);
 const loadingDetailId = ref<string | null>(null);
 const confirming = ref(false);
 const modalOrderId = ref<string | null>(null);
 
-async function loadReady() {
+function getTail(o: OrderSummary): string {
+  return o.phone_tail || getPhoneTail4(o.phone) || '0000';
+}
+
+function isPastExpected(o: OrderSummary): boolean {
+  return o.overdue_days > 0 || o.expected_pickup_date < todayStr;
+}
+
+async function loadOpenOrders() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await api.listOrders('ready', false);
-    readyOrders.value = res.orders;
+    const res = await api.listOrders('all');
+    openOrders.value = [...res.orders].sort((a, b) => getTail(a).localeCompare(getTail(b)));
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '加载待取订单失败';
+    errorMsg.value = err instanceof Error ? err.message : '加载未结单列表失败';
   } finally {
     loading.value = false;
   }
 }
 
-onMounted(loadReady);
+onMounted(loadOpenOrders);
 
 const filteredOrders = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
-  if (!kw) return readyOrders.value;
-  return readyOrders.value.filter(
+  if (!kw) return openOrders.value;
+  return openOrders.value.filter(
     (o) =>
+      getTail(o).includes(kw) ||
       o.customer_name.toLowerCase().includes(kw) ||
       o.phone.toLowerCase().includes(kw) ||
       o.order_no.toLowerCase().includes(kw) ||
-      o.rack_nos.some((r) => r.toLowerCase().includes(kw)),
+      (o.tag_nos || []).some((t) => t.toLowerCase().includes(kw)),
   );
 });
 
@@ -61,7 +76,7 @@ async function selectForPickup(orderId: string) {
   }
 }
 
-async function confirmDirectPickup() {
+async function confirmDirectSettle() {
   if (!activeDetail.value) return;
   const deliverable = activeDetail.value.items.filter((i) => i.status !== 'EXCEPTION_CLOSED');
   confirming.value = true;
@@ -71,11 +86,12 @@ async function confirmDirectPickup() {
       version: activeDetail.value.version,
       item_ids: deliverable.map((i) => i.id),
     });
-    doneBanner.value = `${activeDetail.value.customer_name}（${res.order_no}）已确认取走 ${res.picked_up_count} 件 · ${formatShanghaiDateTime(res.picked_up_at)}`;
+    const tail = getPhoneTail4(activeDetail.value.phone);
+    doneBanner.value = `尾号 ${tail} · ${activeDetail.value.customer_name}（${res.order_no}）已结单取走 ${res.picked_up_count} 件 · ${formatShanghaiDateTime(res.picked_up_at)}`;
     activeDetail.value = null;
-    await loadReady();
+    await loadOpenOrders();
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '确认取衣失败，请刷新重试';
+    errorMsg.value = err instanceof Error ? err.message : '结单失败，请刷新重试';
   } finally {
     confirming.value = false;
   }
@@ -87,9 +103,12 @@ async function confirmDirectPickup() {
     <section class="card">
       <div class="row-between" style="margin-bottom: 10px;">
         <h2 class="section-title" style="margin: 0;">
-          <span class="row-gap"><PackageCheck :size="20" style="color: var(--brand-blue);" /> 自取核销（待取 {{ readyOrders.length }} 单）</span>
+          <span class="row-gap" style="flex-wrap: wrap;">
+            <PackageCheck :size="20" style="color: var(--accent-emerald);" />
+            <span>取衣结单（未结单 {{ openOrders.length }} 单 · 按尾号排序）</span>
+          </span>
         </h2>
-        <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadReady">
+        <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadOpenOrders">
           <RefreshCw :size="14" /> 刷新
         </button>
       </div>
@@ -97,7 +116,7 @@ async function confirmDirectPickup() {
         <input
           v-model="keyword"
           class="input"
-          placeholder="搜姓名 / 尾号 / 架号筛选"
+          placeholder="搜手机尾号 / 姓名 / 标号 / 单号"
         />
         <button v-if="keyword" type="button" class="btn btn-outline" @click="keyword = ''">
           清空
@@ -114,14 +133,13 @@ async function confirmDirectPickup() {
       {{ errorMsg }}
     </div>
 
-    <div v-if="loading && readyOrders.length === 0" class="card" style="margin-top: 12px;">加载中...</div>
+    <div v-if="loading && openOrders.length === 0" class="card" style="margin-top: 12px;">加载中...</div>
 
     <div v-else-if="filteredOrders.length === 0" class="card" style="margin-top: 12px; text-align: center; padding: 28px 16px;">
       <Search :size="32" style="color: var(--ink-muted);" />
       <div style="font-weight: 700; margin-top: 8px;">
-        {{ readyOrders.length === 0 ? '目前没有待取订单' : '没有匹配的待取订单' }}
+        {{ openOrders.length === 0 ? '目前没有未结单衣物' : '没有匹配的未结单衣物' }}
       </div>
-      <div class="muted" style="margin-top: 4px;">如果衣服还在洗护中，请到「订单队列」标记洗好上架</div>
     </div>
 
     <div class="pickup-grid">
@@ -129,7 +147,7 @@ async function confirmDirectPickup() {
         v-for="o in filteredOrders"
         :key="o.id"
         class="card pickup-card"
-        :class="{ expanded: activeDetail?.id === o.id }"
+        :class="{ expanded: activeDetail?.id === o.id, 'overdue-card': isPastExpected(o) }"
       >
         <div class="row-between" style="cursor: pointer;" @click="selectForPickup(o.id)">
           <div>
@@ -138,37 +156,38 @@ async function confirmDirectPickup() {
             <div class="muted tabular-nums" style="margin-top: 2px;">单号 {{ o.order_no }}</div>
           </div>
           <div style="text-align: right;">
-            <div class="row-gap" style="justify-content: flex-end; flex-wrap: wrap;">
-              <span v-for="r in o.rack_nos" :key="r" class="rack-hero">{{ r }}</span>
-              <span v-if="o.rack_nos.length === 0" class="pill pill-ready">无架号</span>
-            </div>
-            <div v-if="o.overdue_days > 0" style="margin-top: 4px;">
-              <span class="pill pill-overdue">逾期 {{ o.overdue_days }} 天</span>
+            <span class="rack-hero tabular-nums">尾号 {{ getTail(o) }}</span>
+            <div v-if="isPastExpected(o)" style="margin-top: 4px;">
+              <span class="pill pill-overdue">超预计取衣日</span>
             </div>
           </div>
         </div>
 
-        <div class="row-between" style="margin-top: 10px; font-size: 14px; color: var(--ink-secondary);">
-          <span>共 <strong>{{ o.deliverable_count }}</strong> 件待取</span>
-          <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
+        <div class="row-between" style="margin-top: 10px; font-size: 14px; color: var(--ink-secondary); align-items: baseline;">
+          <span>共 <strong>{{ o.item_count }}</strong> 件未结单</span>
+          <span>应收 <strong class="tabular-nums" style="font-size: 20px; font-weight: 800; color: var(--ink-primary); margin-left: 3px;">¥{{ formatFenToYuan(o.amount_fen) }}</strong></span>
         </div>
 
-        <!-- Expanded Checklist for 1-Tap Confirm -->
+        <!-- Expanded Checklist for 1-Tap Settle -->
         <div v-if="activeDetail?.id === o.id" class="pickup-expand">
-          <div class="field-label" style="margin-bottom: 6px;">请核对衣物、货架号和附件：</div>
+          <div class="field-label" style="margin-bottom: 6px;">请核对衣物标号、品牌和备注：</div>
           <div
-            v-for="item in activeDetail.items.filter((x) => x.status !== 'EXCEPTION_CLOSED')"
+            v-for="(item, idx) in activeDetail.items.filter((x) => x.status !== 'EXCEPTION_CLOSED')"
             :key="item.id"
             class="pickup-item-row"
           >
             <div class="row-between">
-              <div class="row-gap">
-                <span class="pill pill-rack">{{ item.rack_no || '无架号' }}</span>
-                <strong>#{{ item.item_no }} {{ item.garment_type }}</strong>
-                <span v-if="item.color" class="muted">{{ item.color }}</span>
+              <div class="row-gap" style="flex-wrap: wrap;">
+                <span class="pill pill-rack tabular-nums">
+                  {{ item.tag_no || computeGarmentTagNo(activeDetail.phone, idx, activeDetail.items.length) }}
+                </span>
+                <strong style="font-size: 16px;">#{{ item.item_no }} {{ item.garment_type }}</strong>
+                <span v-if="item.brand" class="item-attr-chip brand">{{ item.brand }}</span>
+                <span v-if="item.service_type" class="item-attr-chip">{{ item.service_type }}</span>
               </div>
               <StatusPill :status="item.status" />
             </div>
+            <div v-if="item.note" class="muted" style="margin-top: 4px; color: var(--ink-primary);">备注：{{ item.note }}</div>
             <div v-if="item.accessories" class="acc-warn">附件核对：{{ item.accessories }}</div>
             <div v-if="item.existing_damage" class="muted" style="margin-top: 4px;">收衣旧损：{{ item.existing_damage }}</div>
             <div v-if="item.photos && item.photos.length > 0" class="muted" style="margin-top: 4px; color: var(--brand-blue);">
@@ -185,10 +204,10 @@ async function confirmDirectPickup() {
               class="btn btn-success"
               style="flex: 1; min-height: 50px; font-size: 17px;"
               :disabled="confirming"
-              @click="confirmDirectPickup"
+              @click="confirmDirectSettle"
             >
               <CheckCircle2 :size="20" />
-              {{ confirming ? '核销中...' : `确认已取走（${o.deliverable_count} 件）` }}
+              {{ confirming ? '结单中...' : `确认结单取走（${o.item_count} 件）` }}
             </button>
           </div>
         </div>
@@ -199,12 +218,12 @@ async function confirmDirectPickup() {
           </button>
           <button
             type="button"
-            class="btn btn-primary btn-sm"
+            class="btn btn-success btn-sm"
             style="flex: 1;"
             :disabled="loadingDetailId === o.id"
             @click="selectForPickup(o.id)"
           >
-            {{ loadingDetailId === o.id ? '加载中...' : '核对并确认取衣' }}
+            {{ loadingDetailId === o.id ? '加载中...' : '核对并结单取衣' }}
           </button>
         </div>
       </div>
@@ -214,7 +233,7 @@ async function confirmDirectPickup() {
       v-if="modalOrderId"
       :order-id="modalOrderId"
       @close="modalOrderId = null"
-      @updated="loadReady"
+      @updated="loadOpenOrders"
     />
   </div>
 </template>
@@ -238,18 +257,39 @@ async function confirmDirectPickup() {
   margin-top: 0 !important;
 }
 
+.pickup-card.overdue-card {
+  border-color: #F2A85A;
+  background: #FFF9F2;
+}
+
 .pickup-card.expanded {
   border: 2px solid var(--brand-blue);
 }
 
 .rack-hero {
+  display: inline-block;
   background: #132238;
   color: #FFFFFF;
   font-weight: 800;
   font-size: 16px;
   padding: 4px 10px;
   border-radius: 8px;
-  font-variant-numeric: tabular-nums;
+}
+
+.item-attr-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 7px;
+  background: #EEF3FA;
+  color: #1E324F;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.item-attr-chip.brand {
+  background: #E8EEFF;
+  color: #2B3FB5;
 }
 
 .pickup-expand {

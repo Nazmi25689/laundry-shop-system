@@ -12,6 +12,8 @@
     "test:server": "npm --prefix server test",
     "test:web": "npm --prefix web test",
     "seed:demo": "npm --prefix server run seed:demo",
-    "start": "npm --prefix server run start"
+    "start": "npm --prefix server run start",
+    "pack:win": "npm run build:web && npm --prefix desktop run pack:win",
+    "sync:android": "npm run build:web && npm --prefix mobile run sync:android"
   }
 }

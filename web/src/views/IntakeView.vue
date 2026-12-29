@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   Camera,
@@ -11,12 +11,15 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-vue-next';
-import { api, ApiClientError, type AiNoteTagResponse } from '../api/client';
+import { api, ApiClientError, type AiVoiceOrderResponse } from '../api/client';
 import {
   addDaysToIsoDate,
+  computeGarmentTagNo,
   formatFenToYuan,
   generateRequestUuid,
+  getPhoneTail4,
   getTodayStoreDate,
   parseYuanToFen,
 } from '../utils/money';
@@ -27,13 +30,40 @@ import WatermarkCameraBox, { type PendingWatermarkPhoto } from '../components/Wa
 interface DraftGarmentItem {
   localId: string;
   garment_type: string;
-  color: string;
+  brand: string;
   service_type: string;
-  existing_damage: string;
-  accessories: string;
   tag_no: string;
+  tagNoManual: boolean;
   note: string;
   photos: PendingWatermarkPhoto[];
+}
+
+const BRAND_STORAGE_KEY = 'laundry_custom_brands_v1';
+const DEFAULT_BRANDS = ['波司登', '优衣库', '耐克', '阿迪达斯', '始祖鸟', '哥伦比亚', '雅戈尔', '报喜鸟'];
+
+function loadSavedBrands(): string[] {
+  try {
+    const raw = window.localStorage.getItem(BRAND_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_BRANDS];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const cleaned = parsed
+        .map((x) => String(x || '').trim())
+        .filter((x) => x.length > 0 && x.length <= 32);
+      return Array.from(new Set(cleaned));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [...DEFAULT_BRANDS];
+}
+
+function saveBrandsToStorage(brands: string[]) {
+  try {
+    window.localStorage.setItem(BRAND_STORAGE_KEY, JSON.stringify(brands));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const GARMENT_PRESETS = [
@@ -51,10 +81,7 @@ const GARMENT_PRESETS = [
   { name: '其他', badge: '其', bg: '#F1F5F9', fg: '#475569' },
 ];
 
-const COLOR_CHIPS = ['黑色', '白色', '米色', '藏青', '灰色', '棕色', '红色'];
 const SERVICE_CHIPS = ['干洗', '水洗', '精洗', '熨烫'];
-const DAMAGE_CHIPS = ['无旧损', '原有缺扣', '袖口磨损', '原有污渍', '开线/勾丝'];
-const ACCESSORY_CHIPS = ['无附件', '腰带随衣', '腰带顾客已带走', '帽子毛领随衣'];
 
 const router = useRouter();
 const todayStr = getTodayStoreDate();
@@ -71,20 +98,71 @@ const createRequestId = ref(generateRequestUuid());
 const draftUnsavedWarning = ref('');
 const duplicateOrderId = ref('');
 
+// Customizable preset brands (persisted in localStorage)
+const brandPresets = ref<string[]>(loadSavedBrands());
+const managingBrands = ref(false);
+const newBrandInput = ref('');
+
+function addBrandPreset(rawName?: string) {
+  const name = (rawName ?? newBrandInput.value).trim();
+  if (!name || name.length > 32) return;
+  if (!brandPresets.value.includes(name)) {
+    brandPresets.value = [...brandPresets.value, name];
+    saveBrandsToStorage(brandPresets.value);
+  }
+  if (rawName === undefined) {
+    newBrandInput.value = '';
+  }
+  if (editingItem.value) {
+    editingItem.value.brand = name;
+  }
+}
+
+function removeBrandPreset(name: string) {
+  brandPresets.value = brandPresets.value.filter((b) => b !== name);
+  saveBrandsToStorage(brandPresets.value);
+}
+
+const currentPhoneTail = computed(() => getPhoneTail4(phone.value));
+
+function syncAutoTagNos() {
+  const total = items.value.length;
+  items.value.forEach((it, idx) => {
+    if (!it.tagNoManual) {
+      it.tag_no = computeGarmentTagNo(phone.value, idx, total);
+    }
+  });
+}
+
+watch(phone, () => {
+  syncAutoTagNos();
+});
+
+function onTagNoInput(item: DraftGarmentItem, val: string) {
+  item.tag_no = val;
+  item.tagNoManual = val.trim().length > 0;
+}
+
 // Draggable Window 1: Per-item detail + Watermark Camera
 const editingItemIndex = ref<number | null>(null);
 const editingItem = computed(() =>
   editingItemIndex.value !== null ? items.value[editingItemIndex.value] ?? null : null,
 );
 
-// Draggable Window 2: 4A AI Note-Tags
-const aiWindowOpen = ref(false);
-const aiInputText = ref('');
-const aiListening = ref(false);
-const aiSpeechHint = ref('');
-const aiBusy = ref(false);
-const aiDraft = ref<AiNoteTagResponse | null>(null);
-let aiSpeechCtrl: SpeechController | null = null;
+// Draggable Window 2: One-Sentence Voice Order Intake
+const voiceWindowOpen = ref(false);
+const voiceInputText = ref('');
+const voiceListening = ref(false);
+const voiceSpeechHint = ref('');
+const voiceBusy = ref(false);
+const voiceDraft = ref<AiVoiceOrderResponse | null>(null);
+const voiceMatchedOldCustomer = ref('');
+let voiceSpeechCtrl: SpeechController | null = null;
+
+const VOICE_EXAMPLES = [
+  '张阿姨 13800138103，两件波司登黑色羽绒服水洗，左袖油点，一件耐克外套干洗，一共80块，后天取',
+  '尾号8101，一件优衣库大衣精洗，领口发黄，收45元，明天取',
+];
 
 // Submission & success window
 const submitting = ref(false);
@@ -113,14 +191,14 @@ function addGarment(typeName: string) {
   items.value.push({
     localId: `${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
     garment_type: typeName,
-    color: '',
+    brand: '',
     service_type: '干洗',
-    existing_damage: '',
-    accessories: '',
     tag_no: '',
+    tagNoManual: false,
     note: '',
     photos: [],
   });
+  syncAutoTagNos();
 }
 
 function decrementGarment(typeName: string) {
@@ -128,6 +206,7 @@ function decrementGarment(typeName: string) {
     if (items.value[i].garment_type === typeName) {
       if (editingItemIndex.value === i) editingItemIndex.value = null;
       items.value.splice(i, 1);
+      syncAutoTagNos();
       return;
     }
   }
@@ -136,6 +215,7 @@ function decrementGarment(typeName: string) {
 function removeItemAt(idx: number) {
   if (editingItemIndex.value === idx) editingItemIndex.value = null;
   items.value.splice(idx, 1);
+  syncAutoTagNos();
 }
 
 async function lookupCustomerByPhone() {
@@ -158,10 +238,9 @@ async function lookupCustomerByPhone() {
 
 function buildItemDefaultWatermarkDetail(item: DraftGarmentItem): string {
   return [
-    item.color ? `${item.color}${item.garment_type}` : item.garment_type,
+    item.brand ? `${item.brand}${item.garment_type}` : item.garment_type,
     item.service_type,
-    item.existing_damage,
-    item.accessories,
+    item.tag_no ? `标号${item.tag_no}` : '',
     item.note,
   ]
     .filter(Boolean)
@@ -169,77 +248,117 @@ function buildItemDefaultWatermarkDetail(item: DraftGarmentItem): string {
 }
 
 function summarizeItem(item: DraftGarmentItem): string {
-  const parts = [item.color, item.service_type, item.existing_damage, item.accessories, item.note].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : '点右侧补充细节或拍照打水印';
+  const parts = [
+    item.brand,
+    item.service_type,
+    item.note,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : '点右侧补充品牌、备注或拍照打水印';
 }
 
-function toggleAiVoice() {
-  if (aiListening.value) {
-    aiSpeechCtrl?.stop();
-    aiListening.value = false;
+function toggleVoiceOrderSpeech() {
+  if (voiceListening.value) {
+    voiceSpeechCtrl?.stop();
+    voiceListening.value = false;
     return;
   }
-  aiListening.value = true;
-  aiSpeechHint.value = '正在听您口述整单备注...';
-  aiSpeechCtrl = startChineseSpeech({
+  voiceListening.value = true;
+  voiceSpeechHint.value = '正在听您口述整单（姓名/手机号、衣物品牌、备注、金额）...';
+  voiceSpeechCtrl = startChineseSpeech({
     onTranscript(finalChunk, interimText) {
-      if (interimText) aiSpeechHint.value = `识别中：${interimText}`;
+      if (interimText) voiceSpeechHint.value = `识别中：${interimText}`;
       if (finalChunk) {
-        const sep = aiInputText.value.trim() ? '，' : '';
-        aiInputText.value = `${aiInputText.value.trim()}${sep}${finalChunk.trim()}`;
-        aiSpeechHint.value = '语音已填入，可点「生成归类草稿」';
+        const sep = voiceInputText.value.trim() ? '，' : '';
+        voiceInputText.value = `${voiceInputText.value.trim()}${sep}${finalChunk.trim()}`;
+        voiceSpeechHint.value = '语音已填入，可点「智能解析成开单草稿」';
       }
     },
     onError(msg) {
-      aiSpeechHint.value = msg;
-      aiListening.value = false;
+      voiceSpeechHint.value = msg;
+      voiceListening.value = false;
     },
     onEnd() {
-      aiListening.value = false;
+      voiceListening.value = false;
     },
   });
 }
 
-async function runAiNoteTags() {
-  if (items.value.length === 0) {
-    errorMsg.value = '请先点选至少一件衣物';
-    return;
-  }
-  if (!aiInputText.value.trim()) return;
-  aiBusy.value = true;
+async function runVoiceOrderParse() {
+  if (!voiceInputText.value.trim()) return;
+  voiceBusy.value = true;
+  voiceMatchedOldCustomer.value = '';
   errorMsg.value = '';
   try {
-    aiDraft.value = await api.aiNoteTags(
-      items.value.map((it, idx) => ({
-        temp_item_no: idx + 1,
-        garment_type: `${it.color}${it.garment_type}`,
-      })),
-      aiInputText.value.trim(),
+    const res = await api.aiVoiceOrder(
+      voiceInputText.value.trim(),
+      brandPresets.value,
+      todayStr,
     );
+
+    if (!res.phone && (res.phone_tail || res.customer_name)) {
+      const lookupKw = res.phone_tail || res.customer_name || '';
+      try {
+        const found = await api.searchOrders({ keyword: lookupKw });
+        const uniquePhones = Array.from(new Set(found.orders.map((o) => o.phone)));
+        if (uniquePhones.length === 1) {
+          const hit = found.orders[0];
+          res.phone = hit.phone;
+          if (!res.customer_name) res.customer_name = hit.customer_name;
+          res.missing_fields = res.missing_fields.filter(
+            (f) => f !== '完整手机号' && (res.customer_name ? f !== '取衣人姓名' : true),
+          );
+          voiceMatchedOldCustomer.value = `已按「${lookupKw}」自动匹配老客：${hit.customer_name}（${hit.phone}）`;
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
+    voiceDraft.value = res;
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : 'AI 归类失败';
+    errorMsg.value = err instanceof Error ? err.message : '语音开单解析失败';
   } finally {
-    aiBusy.value = false;
+    voiceBusy.value = false;
   }
 }
 
-function applyAiSuggestion(tempItemNo: number) {
-  if (!aiDraft.value) return;
-  const s = aiDraft.value.suggestions.find((x) => x.temp_item_no === tempItemNo);
-  const target = items.value[tempItemNo - 1];
-  if (!s || !target) return;
+function applyVoiceOrderDraft() {
+  if (!voiceDraft.value) return;
+  const d = voiceDraft.value;
 
-  if (s.tags.length > 0) {
-    target.note = [target.note, ...s.tags].filter(Boolean).join('；');
+  if (d.phone) phone.value = d.phone;
+  if (d.customer_name) customerName.value = d.customer_name;
+  if (d.amount_yuan) amountYuan.value = d.amount_yuan;
+  if (d.expected_pickup_date && d.expected_pickup_date >= todayStr) {
+    expectedPickupDate.value = d.expected_pickup_date;
   }
-  if (s.existing_damage.length > 0) {
-    target.existing_damage = [target.existing_damage, ...s.existing_damage]
-      .filter((x) => x && x !== '无旧损')
-      .join('；');
+
+  if (d.items.length > 0) {
+    const expanded: DraftGarmentItem[] = [];
+    for (const row of d.items) {
+      const count = Math.max(1, Math.min(20, row.quantity || 1));
+      for (let i = 0; i < count; i++) {
+        expanded.push({
+          localId: `${Date.now()}-${Math.random().toString(16).slice(2, 7)}-${i}`,
+          garment_type: row.garment_type || '其他',
+          brand: row.brand || '',
+          service_type: row.service_type || '干洗',
+          tag_no: '',
+          tagNoManual: false,
+          note: row.note || '',
+          photos: [],
+        });
+      }
+    }
+    items.value = expanded;
+    syncAutoTagNos();
   }
-  if (s.accessories.length > 0) {
-    target.accessories = [target.accessories, ...s.accessories].filter(Boolean).join('；');
+
+  if (phone.value.trim().length >= 7) {
+    lookupCustomerByPhone();
   }
+
+  voiceWindowOpen.value = false;
 }
 
 async function submitOrder() {
@@ -281,10 +400,8 @@ async function submitOrder() {
       items: items.value.map((it) => ({
         garment_type: it.garment_type,
         quantity: 1,
-        color: it.color.trim() || undefined,
+        brand: it.brand.trim() || undefined,
         service_type: it.service_type.trim() || undefined,
-        existing_damage: it.existing_damage.trim() || undefined,
-        accessories: it.accessories.trim() || undefined,
         tag_no: it.tag_no.trim() || undefined,
         note: it.note.trim() || undefined,
       })),
@@ -344,9 +461,10 @@ function resetForNextOrder() {
   orderNote.value = '';
   items.value = [];
   editingItemIndex.value = null;
-  aiWindowOpen.value = false;
-  aiInputText.value = '';
-  aiDraft.value = null;
+  voiceWindowOpen.value = false;
+  voiceInputText.value = '';
+  voiceDraft.value = null;
+  voiceMatchedOldCustomer.value = '';
   errorMsg.value = '';
   draftUnsavedWarning.value = '';
   duplicateOrderId.value = '';
@@ -374,6 +492,29 @@ function resetForNextOrder() {
         </button>
       </div>
     </div>
+
+    <!-- Top Compact AI One-Sentence Voice Intake Card (Only Entry, Zero Duplication) -->
+    <section class="card voice-intake-bar">
+      <div class="row-gap" style="min-width: 0;">
+        <div class="voice-icon-pill">
+          <Mic :size="20" />
+        </div>
+        <div style="min-width: 0;">
+          <div style="font-weight: 800; font-size: 16px;">一句话语音开单</div>
+          <div class="muted" style="font-size: 13px;">
+            说一句客户、衣物、品牌、备注和金额，自动填整张收衣单
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        style="flex-shrink: 0;"
+        @click="voiceWindowOpen = true"
+      >
+        <Sparkles :size="15" /> 语音开单
+      </button>
+    </section>
 
     <!-- Compact Card 1: Customer Info -->
     <section class="card">
@@ -443,6 +584,7 @@ function resetForNextOrder() {
           <div class="compact-item-info" @click="editingItemIndex = idx">
             <div class="row-gap" style="flex-wrap: wrap;">
               <strong>#{{ idx + 1 }} {{ item.garment_type }}</strong>
+              <span v-if="item.tag_no" class="pill pill-rack tabular-nums">{{ item.tag_no }}</span>
               <span v-if="item.photos.length > 0" class="pill pill-ready">
                 已拍 {{ item.photos.length }} 张水印照
               </span>
@@ -493,17 +635,9 @@ function resetForNextOrder() {
         </div>
         <div class="row-gap">
           <button
-            v-if="items.length > 0"
-            type="button"
-            class="btn btn-soft"
-            @click="aiWindowOpen = true"
-          >
-            <Sparkles :size="17" /> AI 备注
-          </button>
-          <button
             type="button"
             class="btn btn-primary"
-            style="min-width: 132px;"
+            style="min-width: 152px;"
             :disabled="submitting"
             @click="submitOrder"
           >
@@ -548,64 +682,81 @@ function resetForNextOrder() {
         </div>
 
         <div>
-          <label class="field-label">颜色</label>
-          <div class="chip-row">
+          <div class="row-between" style="margin-bottom: 6px;">
+            <label class="field-label" style="margin: 0;">品牌</label>
             <button
-              v-for="c in COLOR_CHIPS"
-              :key="c"
+              type="button"
+              class="brand-manage-link"
+              @click="managingBrands = !managingBrands"
+            >
+              {{ managingBrands ? '完成设置' : '设置常用品牌' }}
+            </button>
+          </div>
+          <div v-if="brandPresets.length > 0" class="chip-row" style="margin-bottom: 6px;">
+            <button
+              v-for="b in brandPresets"
+              :key="b"
               type="button"
               class="chip"
-              :class="{ active: editingItem.color === c }"
-              @click="editingItem.color = editingItem.color === c ? '' : c"
+              :class="{ active: !managingBrands && editingItem.brand === b }"
+              @click="managingBrands ? removeBrandPreset(b) : (editingItem.brand = editingItem.brand === b ? '' : b)"
             >
-              {{ c }}
+              <span>{{ b }}</span>
+              <X v-if="managingBrands" :size="13" style="margin-left: 3px; color: var(--accent-rose);" />
+            </button>
+          </div>
+          <div v-if="managingBrands" class="row-gap" style="margin-bottom: 8px;">
+            <input
+              v-model="newBrandInput"
+              class="input"
+              placeholder="输入要添加的常用品牌（如：鄂尔多斯）"
+              @keydown.enter.prevent="addBrandPreset()"
+            />
+            <button type="button" class="btn btn-soft btn-sm" style="height: 46px; flex-shrink: 0;" @click="addBrandPreset()">
+              <Plus :size="15" /> 添加
+            </button>
+          </div>
+          <div class="row-gap">
+            <input
+              v-model="editingItem.brand"
+              class="input"
+              placeholder="手动输入品牌，或点上方常用品牌"
+            />
+            <button
+              v-if="editingItem.brand.trim() && !brandPresets.includes(editingItem.brand.trim())"
+              type="button"
+              class="btn btn-soft btn-sm"
+              style="height: 46px; flex-shrink: 0;"
+              @click="addBrandPreset(editingItem.brand)"
+            >
+              + 存为常用
             </button>
           </div>
         </div>
 
         <div>
-          <label class="field-label">原有破损 / 缺损</label>
-          <div class="chip-row" style="margin-bottom: 6px;">
-            <button
-              v-for="d in DAMAGE_CHIPS"
-              :key="d"
-              type="button"
-              class="chip"
-              :class="{ active: editingItem.existing_damage === d }"
-              @click="editingItem.existing_damage = d"
-            >
-              {{ d }}
-            </button>
+          <div class="row-between" style="margin-bottom: 6px;">
+            <label class="field-label" style="margin: 0;">衣物标号（按手机尾号）</label>
+            <span v-if="currentPhoneTail" class="muted tabular-nums" style="font-size: 12px;">
+              尾号 {{ currentPhoneTail }} 自动生成
+            </span>
           </div>
-          <input v-model="editingItem.existing_damage" class="input" placeholder="或手写原有破损" />
+          <input
+            :value="editingItem.tag_no"
+            class="input tabular-nums"
+            placeholder="填手机号后自动生成（如 8103 / 8103-1）"
+            @input="onTagNoInput(editingItem, ($event.target as HTMLInputElement).value)"
+          />
         </div>
 
         <div>
-          <label class="field-label">附件及归属</label>
-          <div class="chip-row" style="margin-bottom: 6px;">
-            <button
-              v-for="a in ACCESSORY_CHIPS"
-              :key="a"
-              type="button"
-              class="chip"
-              :class="{ active: editingItem.accessories === a }"
-              @click="editingItem.accessories = a"
-            >
-              {{ a }}
-            </button>
-          </div>
-          <input v-model="editingItem.accessories" class="input" placeholder="如：腰带顾客已带走" />
-        </div>
-
-        <div class="two-col">
-          <div>
-            <label class="field-label">污渍备注</label>
-            <input v-model="editingItem.note" class="input" placeholder="如：左袖油点" />
-          </div>
-          <div>
-            <label class="field-label">店内水洗标号</label>
-            <input v-model="editingItem.tag_no" class="input" placeholder="选填水洗标号" />
-          </div>
+          <label class="field-label">备注</label>
+          <textarea
+            v-model="editingItem.note"
+            class="textarea"
+            style="min-height: 76px;"
+            placeholder="颜色、污渍、破损、附件等统一写这里（选填）"
+          />
         </div>
       </div>
 
@@ -616,72 +767,129 @@ function resetForNextOrder() {
       </template>
     </DraggableWindow>
 
-    <!-- Draggable Floating Window 2: 4A AI Voice/Text Note-Tags -->
+    <!-- Draggable Floating Window 2: One-Sentence Voice Order Intake -->
     <DraggableWindow
-      v-if="aiWindowOpen"
-      title="AI 按件备注归类"
-      subtitle="草稿需人工点采纳 · 可拖动"
-      :width="520"
-      :offset-x="24"
-      :offset-y="16"
-      @close="aiWindowOpen = false"
+      v-if="voiceWindowOpen"
+      title="一句话语音开单"
+      subtitle="AI 预填草稿 · 人工核对后开单 · 可拖动"
+      :width="540"
+      :offset-x="20"
+      :offset-y="14"
+      @close="voiceWindowOpen = false"
     >
       <div class="muted" style="margin-bottom: 8px;">
-        一次性打字或语音说出多件衣服的污渍和附件，AI 自动拆分到对应衣物。
+        直接说一句完整的话（或点下方示例试一下），AI 自动拆分客户、尾号、衣物、品牌、备注和应收金额。
       </div>
+
       <div class="row-gap" style="align-items: stretch;">
         <textarea
-          v-model="aiInputText"
+          v-model="voiceInputText"
           class="textarea"
-          style="min-height: 76px;"
-          placeholder="例如：外套左袖油点，原来少一颗扣子。围巾没破，腰带他带走了。"
+          style="min-height: 86px;"
+          placeholder="例：张阿姨 13800138103，两件波司登黑色羽绒服水洗，左袖油点，一件耐克外套干洗，一共80块，后天取"
         />
         <button
           type="button"
           class="btn"
-          :class="aiListening ? 'btn-danger' : 'btn-soft'"
-          style="flex-direction: column; min-width: 64px; font-size: 13px;"
-          @click="toggleAiVoice"
+          :class="voiceListening ? 'btn-danger' : 'btn-primary'"
+          style="flex-direction: column; min-width: 72px; font-size: 13px; gap: 4px;"
+          @click="toggleVoiceOrderSpeech"
         >
-          <MicOff v-if="aiListening" :size="18" />
-          <Mic v-else :size="18" />
-          <span>{{ aiListening ? '停止' : '语音' }}</span>
+          <MicOff v-if="voiceListening" :size="20" />
+          <Mic v-else :size="20" />
+          <span>{{ voiceListening ? '停止' : '说话' }}</span>
         </button>
       </div>
-      <div v-if="aiSpeechHint" class="muted" style="margin-top: 6px; color: var(--brand-blue-dark);">
-        {{ aiSpeechHint }}
+
+      <div v-if="voiceSpeechHint" class="muted" style="margin-top: 6px; color: var(--brand-blue-dark); font-weight: 600;">
+        {{ voiceSpeechHint }}
       </div>
+
+      <div style="margin-top: 8px;">
+        <div class="muted" style="font-size: 12px; margin-bottom: 4px;">点一下试填示例：</div>
+        <div class="chip-row">
+          <button
+            v-for="(ex, i) in VOICE_EXAMPLES"
+            :key="i"
+            type="button"
+            class="chip"
+            style="font-size: 12px; text-align: left;"
+            @click="voiceInputText = ex; runVoiceOrderParse()"
+          >
+            示例 {{ i + 1 }}：{{ ex.slice(0, 22) }}…
+          </button>
+        </div>
+      </div>
+
       <button
         type="button"
         class="btn btn-primary btn-block"
         style="margin-top: 10px;"
-        :disabled="aiBusy"
-        @click="runAiNoteTags"
+        :disabled="voiceBusy || !voiceInputText.trim()"
+        @click="runVoiceOrderParse"
       >
-        <Sparkles :size="17" /> {{ aiBusy ? '整理中...' : '生成归类草稿' }}
+        <Sparkles :size="17" /> {{ voiceBusy ? '解析中...' : '智能解析成开单草稿' }}
       </button>
 
-      <div v-if="aiDraft" style="margin-top: 12px;">
-        <div v-if="aiDraft.warning" class="banner banner-amber" style="margin-bottom: 8px;">
-          {{ aiDraft.warning }}
+      <div v-if="voiceDraft" style="margin-top: 12px;">
+        <div v-if="voiceDraft.warning" class="banner banner-amber" style="margin-bottom: 8px;">
+          {{ voiceDraft.warning }}
         </div>
-        <div v-for="s in aiDraft.suggestions" :key="s.temp_item_no" class="ai-card">
-          <div class="row-between">
-            <strong>第 {{ s.temp_item_no }} 件建议</strong>
-            <button type="button" class="btn btn-primary btn-sm" @click="applyAiSuggestion(s.temp_item_no)">
-              采纳
-            </button>
-          </div>
-          <div class="muted" style="margin-top: 4px; color: var(--ink-primary);">
-            <span v-if="s.tags.length">污渍：{{ s.tags.join('、') }}；</span>
-            <span v-if="s.existing_damage.length">旧损：{{ s.existing_damage.join('、') }}；</span>
-            <span v-if="s.accessories.length">附件：{{ s.accessories.join('、') }}</span>
-          </div>
+        <div v-if="voiceMatchedOldCustomer" class="banner banner-emerald" style="margin-bottom: 8px;">
+          {{ voiceMatchedOldCustomer }}
         </div>
-        <div v-for="(q, i) in aiDraft.needs_confirmation" :key="i" class="banner banner-amber" style="margin-top: 8px;">
-          <span><strong>待确认（{{ q.topic }}）：</strong>{{ q.question }}</span>
+        <div v-if="voiceDraft.missing_fields.length > 0" class="banner banner-amber" style="margin-bottom: 8px;">
+          填入后还需手动补填：{{ voiceDraft.missing_fields.join('、') }}
+        </div>
+
+        <div class="ai-card">
+          <div class="row-between" style="flex-wrap: wrap; gap: 6px;">
+            <strong>解析草稿预览</strong>
+            <span class="muted" style="font-size: 12px;">
+              {{ voiceDraft.source === 'llm' ? '云端大模型解析' : '本地极速解析' }}
+            </span>
+          </div>
+
+          <div class="voice-preview-grid">
+            <div>
+              <span class="muted">取衣人：</span>
+              <strong>{{ voiceDraft.customer_name || '未识别' }}</strong>
+            </div>
+            <div>
+              <span class="muted">手机号：</span>
+              <strong class="tabular-nums">{{ voiceDraft.phone || (voiceDraft.phone_tail ? `尾号 ${voiceDraft.phone_tail}` : '未识别') }}</strong>
+            </div>
+            <div>
+              <span class="muted">应收金额：</span>
+              <strong class="tabular-nums">{{ voiceDraft.amount_yuan ? `¥${voiceDraft.amount_yuan}` : '未识别' }}</strong>
+            </div>
+            <div>
+              <span class="muted">预计取衣：</span>
+              <strong class="tabular-nums">{{ voiceDraft.expected_pickup_date || '默认 3 天后' }}</strong>
+            </div>
+          </div>
+
+          <div v-if="voiceDraft.items.length > 0" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
+            <div v-for="(it, idx) in voiceDraft.items" :key="idx" class="voice-item-chip">
+              <div class="row-between">
+                <strong>{{ it.garment_type }} × {{ it.quantity }}</strong>
+                <span class="pill pill-received">{{ it.service_type }}</span>
+              </div>
+              <div class="muted" style="font-size: 13px; margin-top: 2px;">
+                <span v-if="it.brand">品牌：{{ it.brand }} · </span>
+                <span>{{ it.note || '无额外备注' }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else class="muted" style="margin-top: 8px;">暂未识别出具体衣物，可在话里加上品类名（如羽绒服、大衣、外套）。</div>
         </div>
       </div>
+
+      <template v-if="voiceDraft" #footer>
+        <button type="button" class="btn btn-success btn-block" @click="applyVoiceOrderDraft">
+          <CheckCircle2 :size="18" /> 一键填入收衣单（核对后再开单）
+        </button>
+      </template>
     </DraggableWindow>
 
     <!-- Draggable Floating Window 3: Created Receipt -->
@@ -718,6 +926,42 @@ function resetForNextOrder() {
 </template>
 
 <style scoped>
+.voice-intake-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #F4F8FF;
+  border-color: #C5DCFC;
+}
+
+.voice-icon-pill {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--brand-blue);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voice-preview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+.voice-item-chip {
+  background: #FFFFFF;
+  border: 1px solid #D4DFEE;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
 .garment-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -812,6 +1056,18 @@ function resetForNextOrder() {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.brand-manage-link {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--brand-blue);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.brand-manage-link:hover {
+  background: var(--brand-blue-soft);
 }
 
 .two-col {

@@ -2,15 +2,16 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
-  AlertTriangle,
+  BarChart3,
   ClipboardList,
-  Clock,
+  Cloud,
+  Layers,
   PackageCheck,
   RefreshCw,
   Shirt,
 } from 'lucide-vue-next';
-import { api, type OrderSummary } from '../api/client';
-import { formatFenToYuan } from '../utils/money';
+import { api, getApiBaseUrl, setApiBaseUrl, type OrderSummary } from '../api/client';
+import { formatFenToYuan, getPhoneTail4 } from '../utils/money';
 import DraggableWindow from '../components/DraggableWindow.vue';
 import StatusPill from '../components/StatusPill.vue';
 import OrderDetailModal from '../components/OrderDetailModal.vue';
@@ -20,9 +21,9 @@ const searchInput = ref('');
 const loading = ref(false);
 const stats = ref({
   today: 0,
-  ready: 0,
-  overdue: 0,
-  carryOver: 0,
+  all: 0,
+  completed: 0,
+  todayAmountFen: 0,
 });
 
 // Floating draggable search results window (zero page jump, zero duplicate tile)
@@ -32,20 +33,47 @@ const searchResults = ref<OrderSummary[]>([]);
 const searchError = ref('');
 const activeOrderId = ref<string | null>(null);
 
+// Floating DraggableWindow for Cloud/LAN Server Sync Settings
+const syncWindowOpen = ref(false);
+const serverUrlInput = ref(getApiBaseUrl());
+const syncTesting = ref(false);
+const syncMsg = ref('');
+const syncErr = ref('');
+const currentServerLabel = ref(getApiBaseUrl() || '默认同源服务');
+
+async function testAndSaveServerUrl() {
+  syncTesting.value = true;
+  syncMsg.value = '';
+  syncErr.value = '';
+  try {
+    await api.testConnection(serverUrlInput.value);
+    const saved = setApiBaseUrl(serverUrlInput.value);
+    currentServerLabel.value = saved || '默认同源服务';
+    syncMsg.value = saved
+      ? `连接成功！已保存同步服务器：${saved}`
+      : '连接成功！已切回默认同源服务';
+    await loadStats();
+  } catch (err) {
+    syncErr.value = err instanceof Error ? `连接失败：${err.message}` : '连接失败，请检查网址和网络';
+  } finally {
+    syncTesting.value = false;
+  }
+}
+
 async function loadStats() {
   loading.value = true;
   try {
-    const [todayRes, readyRes, overdueRes, carryRes] = await Promise.all([
-      api.listOrders('today', false),
-      api.listOrders('ready', false),
-      api.listOrders('overdue', false),
-      api.listOrders('today', true),
+    const [todayRes, allRes, completedRes, billingToday] = await Promise.all([
+      api.listOrders('today'),
+      api.listOrders('all'),
+      api.listOrders('completed'),
+      api.getBillingStats('today'),
     ]);
     stats.value = {
       today: todayRes.total,
-      ready: readyRes.total,
-      overdue: overdueRes.total,
-      carryOver: carryRes.total,
+      all: allRes.total,
+      completed: completedRes.total,
+      todayAmountFen: billingToday.summary.total_amount_fen,
     };
   } catch {
     // non-blocking
@@ -84,10 +112,10 @@ function onKeyDown(e: KeyboardEvent) {
     router.push({ path: '/staff/queue', query: { tab: 'today' } });
   } else if (e.key === 'F4') {
     e.preventDefault();
-    router.push({ path: '/staff/queue', query: { tab: 'overdue' } });
+    router.push({ path: '/staff/queue', query: { tab: 'all' } });
   } else if (e.key === 'F5') {
     e.preventDefault();
-    router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } });
+    router.push('/staff/bills');
   }
 }
 
@@ -125,15 +153,25 @@ onUnmounted(() => {
           <button type="submit" class="lp-search-btn">确定</button>
         </form>
 
-        <button
-          type="button"
-          class="lp-refresh-btn"
-          :disabled="loading"
-          @click="loadStats"
-        >
-          <RefreshCw :size="16" :class="{ spin: loading }" />
-          <span>{{ loading ? '刷新中' : '刷新状态' }}</span>
-        </button>
+        <div class="row-gap">
+          <button
+            type="button"
+            class="lp-refresh-btn"
+            @click="syncWindowOpen = true; serverUrlInput = getApiBaseUrl(); syncMsg = ''; syncErr = ''"
+          >
+            <Cloud :size="16" />
+            <span>同步设置</span>
+          </button>
+          <button
+            type="button"
+            class="lp-refresh-btn"
+            :disabled="loading"
+            @click="loadStats"
+          >
+            <RefreshCw :size="16" :class="{ spin: loading }" />
+            <span>{{ loading ? '刷新中' : '刷新状态' }}</span>
+          </button>
+        </div>
       </header>
 
       <!-- Ultra-Clean 5-Tile Zero-Duplicate Grid (White Base + Blue / Green / Orange) -->
@@ -145,14 +183,14 @@ onUnmounted(() => {
             <span class="hero-plus">+</span>
           </div>
           <div class="tile-title-lg">收衣 <span class="fkey">F1</span></div>
-          <div class="tile-sub">开单 · 水印拍照 · 语音录入</div>
+          <div class="tile-sub">一句话语音开单 · 品牌 · 水印拍照</div>
         </button>
 
-        <!-- Row 1 Right-1: 自取核销 F2 (Emerald Green) -->
+        <!-- Row 1 Right-1: 取衣结单 F2 (Emerald Green, sorted by phone tail) -->
         <button type="button" class="tile tile-emerald" @click="router.push('/staff/pickup')">
           <PackageCheck :size="42" :stroke-width="2" />
-          <div class="tile-title">自取核销 <span class="fkey">F2</span></div>
-          <div class="tile-badge solid tabular-nums">{{ stats.ready }} 单可取</div>
+          <div class="tile-title">取衣结单 <span class="fkey">F2</span></div>
+          <div class="tile-badge solid tabular-nums">{{ stats.all }} 单未结单</div>
         </button>
 
         <!-- Row 1 Right-2: 今日订单 F3 (Clean White) -->
@@ -162,36 +200,79 @@ onUnmounted(() => {
           <div class="tile-badge neutral tabular-nums">{{ stats.today }} 单</div>
         </button>
 
-        <!-- Row 2 Right-1: 逾期未取 F4 (Warm Orange / Soft Orange) -->
+        <!-- Row 2 Right-1: 全部订单 F4 (Clean White, grouped by day + state filter) -->
         <button
           type="button"
-          class="tile"
-          :class="stats.overdue > 0 ? 'tile-orange' : 'tile-orange-soft'"
-          @click="router.push({ path: '/staff/queue', query: { tab: 'overdue' } })"
+          class="tile tile-neutral"
+          @click="router.push({ path: '/staff/queue', query: { tab: 'all' } })"
         >
-          <div v-if="stats.overdue === 0" class="tile-icon-circle icon-orange"><Clock :size="28" :stroke-width="2" /></div>
-          <Clock v-else :size="42" :stroke-width="2" />
-          <div class="tile-title">逾期未取 <span class="fkey">F4</span></div>
-          <div class="tile-badge tabular-nums" :class="stats.overdue > 0 ? 'solid' : 'orange'">{{ stats.overdue }} 单逾期</div>
+          <div class="tile-icon-circle icon-blue"><Layers :size="28" :stroke-width="2" /></div>
+          <div class="tile-title">全部订单 <span class="fkey">F4</span></div>
+          <div class="tile-badge neutral tabular-nums">未结 {{ stats.all }} · 已结 {{ stats.completed }}</div>
         </button>
 
-        <!-- Row 2 Right-2: 往日 / 异常 F5 (Soft Orange) -->
+        <!-- Row 2 Right-2: 账单数据 F5 (Warm Soft Orange) -->
         <button
           type="button"
           class="tile tile-orange-soft"
-          @click="router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } })"
+          @click="router.push('/staff/bills')"
         >
-          <div class="tile-icon-circle icon-orange"><AlertTriangle :size="28" :stroke-width="2" /></div>
-          <div class="tile-title">往日 / 异常 <span class="fkey">F5</span></div>
-          <div class="tile-badge orange tabular-nums">{{ stats.carryOver }} 单待处理</div>
+          <div class="tile-icon-circle icon-orange"><BarChart3 :size="28" :stroke-width="2" /></div>
+          <div class="tile-title">账单数据 <span class="fkey">F5</span></div>
+          <div class="tile-badge orange tabular-nums">今日 ¥{{ formatFenToYuan(stats.todayAmountFen) }}</div>
         </button>
       </main>
 
       <footer class="lp-footer">
-        <span>店名：洁净小铺</span>
-        <span>电脑 / 手机自适应 · 弹窗支持拖动</span>
+        <span>店名：洁净小铺 · 当前服务：{{ currentServerLabel }}</span>
+        <span>电脑 / 手机双端同步 · 弹窗支持拖动</span>
       </footer>
     </div>
+
+    <!-- Draggable Server Sync Settings Window -->
+    <DraggableWindow
+      v-if="syncWindowOpen"
+      title="电脑 / 手机同步服务器设置"
+      subtitle="两端填同一个服务器地址即可实时同步数据"
+      :width="500"
+      @close="syncWindowOpen = false"
+    >
+      <div class="muted" style="margin-bottom: 10px;">
+        填入云端地址（如 <code>https://你的店铺.onrender.com</code>）或店里电脑局域网地址（如 <code>http://192.168.1.8:3001</code>）；留空则使用当前同源服务。
+      </div>
+      <label class="field-label">同步服务器地址</label>
+      <input
+        v-model="serverUrlInput"
+        class="input"
+        placeholder="如：https://laundry-shop-system.onrender.com"
+      />
+      <div v-if="syncMsg" class="banner banner-emerald" style="margin-top: 10px;">
+        {{ syncMsg }}
+      </div>
+      <div v-if="syncErr" class="banner banner-rose" style="margin-top: 10px;">
+        {{ syncErr }}
+      </div>
+      <template #footer>
+        <div class="row-gap">
+          <button
+            type="button"
+            class="btn btn-outline"
+            @click="serverUrlInput = ''; testAndSaveServerUrl()"
+          >
+            恢复默认
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            style="flex: 1;"
+            :disabled="syncTesting"
+            @click="testAndSaveServerUrl"
+          >
+            {{ syncTesting ? '测试连接中...' : '测试连接并保存' }}
+          </button>
+        </div>
+      </template>
+    </DraggableWindow>
 
     <!-- Draggable Search Results Floating Window -->
     <DraggableWindow
@@ -215,9 +296,10 @@ onUnmounted(() => {
           @click="activeOrderId = o.id"
         >
           <div class="row-between">
-            <div>
+            <div class="row-gap">
+              <span class="pill pill-rack tabular-nums">{{ o.phone_tail || getPhoneTail4(o.phone) }}</span>
               <strong>{{ o.customer_name }}</strong>
-              <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.phone }}</span>
+              <span class="muted tabular-nums">{{ o.phone }}</span>
             </div>
             <StatusPill :status="o.status" />
           </div>
@@ -403,6 +485,10 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
+.tile-wide {
+  grid-column: span 2;
+}
+
 .tile-orange {
   background: #E87A08;
   color: #FFFFFF;
@@ -429,8 +515,22 @@ onUnmounted(() => {
   justify-content: center;
 }
 
+.icon-blue { background: #E7F0FE; color: #1668E3; }
+.icon-emerald { background: #E5F6EF; color: #0E8A5F; }
 .icon-orange { background: #FDE5C6; color: #D96B0B; }
 .icon-slate { background: #EEF3F9; color: #364B66; }
+
+.tile-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.tile-badge.overdue-alert {
+  background: #FF9400;
+  color: #FFFFFF;
+}
 
 .tile-hero-icon {
   position: relative;

@@ -3,7 +3,7 @@ import { onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Search } from 'lucide-vue-next';
 import { api, type OrderSummary } from '../api/client';
-import { formatFenToYuan } from '../utils/money';
+import { formatFenToYuan, getPhoneTail4 } from '../utils/money';
 import StatusPill from '../components/StatusPill.vue';
 import OrderDetailModal from '../components/OrderDetailModal.vue';
 
@@ -92,20 +92,15 @@ watch(
         class="card search-card"
         @click="selectedOrderId = o.id"
       >
-        <div class="row-between">
-          <div>
-            <strong style="font-size: 17px;">{{ o.customer_name }}</strong>
-            <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.phone }}</span>
-          </div>
-          <StatusPill :status="o.status" />
+        <StatusPill :status="o.status" :overdue="o.overdue_days > 0" corner />
+        <div class="row-gap" style="flex-wrap: wrap; padding-right: 128px;">
+          <span class="pill pill-rack tabular-nums">{{ o.phone_tail || getPhoneTail4(o.phone) }}</span>
+          <strong style="font-size: 17px;">{{ o.customer_name }}</strong>
+          <span class="muted tabular-nums">{{ o.phone }}</span>
         </div>
-        <div class="row-between" style="margin-top: 8px; font-size: 14px; color: var(--ink-secondary);">
+        <div class="row-between" style="margin-top: 8px; font-size: 14px; color: var(--ink-secondary); align-items: baseline;">
           <span class="tabular-nums">单号 {{ o.order_no }} · {{ o.item_count }} 件</span>
-          <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
-        </div>
-        <div class="row-gap" style="margin-top: 8px; flex-wrap: wrap;">
-          <span v-for="r in o.rack_nos" :key="r" class="pill pill-rack">架 {{ r }}</span>
-          <span v-if="o.overdue_days > 0" class="pill pill-overdue">逾期 {{ o.overdue_days }} 天</span>
+          <span>应收 <strong class="tabular-nums" style="font-size: 20px; font-weight: 800; color: var(--ink-primary); margin-left: 3px;">¥{{ formatFenToYuan(o.amount_fen) }}</strong></span>
         </div>
       </div>
     </div>
@@ -136,5 +131,7 @@ watch(
 .search-card {
   margin-top: 0 !important;
   cursor: pointer;
+  position: relative;
+  overflow: hidden;
 }
 </style>

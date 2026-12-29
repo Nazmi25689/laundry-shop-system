@@ -8,9 +8,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(__dirname, '..', '..', 'migrations');
 
 export async function runMigrations(db: DbClient): Promise<void> {
-  const initSqlPath = path.join(migrationsDir, '001_init.sql');
-  const sql = fs.readFileSync(initSqlPath, 'utf8');
-  await db.exec(sql);
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    await db.exec(sql);
+  }
 }
 
 export async function seedDefaultStaff(db: DbClient, tenantId: string): Promise<void> {

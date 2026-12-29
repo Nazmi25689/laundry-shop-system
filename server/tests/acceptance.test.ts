@@ -207,7 +207,7 @@ describe('Dry Cleaning Shop System — Phase 1 Acceptance Tests (T01–T19)', ()
     expect(previewAfter.body.error.code).toBe('INVALID_PICKUP_CODE');
   });
 
-  it('T02: Rejects illegal jumps (RECEIVED -> MARK_READY and PICKUP via transitions)', async () => {
+  it('T02: Allows flexible RECEIVED -> MARK_READY while rejecting duplicate MARK_READY and PICKUP via transitions', async () => {
     const clerk = await loginAs(harness.app, 'clerk', 'clerk123456');
     const created = await clerk.post('/api/v1/staff/orders').send({
       customer_name: '测试甲',
@@ -220,26 +220,38 @@ describe('Dry Cleaning Shop System — Phase 1 Acceptance Tests (T01–T19)', ()
     const orderId = created.body.id;
     const itemId = created.body.items[0].id;
 
-    const jumpRes = await clerk.post(`/api/v1/staff/orders/${orderId}/transitions`).send({
+    // Flexible flow: RECEIVED -> MARK_READY directly is allowed
+    const directReadyRes = await clerk.post(`/api/v1/staff/orders/${orderId}/transitions`).send({
       action: 'MARK_READY',
       item_ids: [itemId],
       version: 1,
+      rack_no: 'A-01',
     });
-    expect(jumpRes.status).toBe(409);
-    expect(jumpRes.body.error.code).toBe('INVALID_TRANSITION');
+    expect(directReadyRes.status).toBe(200);
+    expect(directReadyRes.body.status).toBe('READY');
 
+    // Duplicate READY -> MARK_READY must be rejected
+    const dupReadyRes = await clerk.post(`/api/v1/staff/orders/${orderId}/transitions`).send({
+      action: 'MARK_READY',
+      item_ids: [itemId],
+      version: 2,
+    });
+    expect(dupReadyRes.status).toBe(409);
+    expect(dupReadyRes.body.error.code).toBe('INVALID_TRANSITION');
+
+    // PICKUP via transitions must still be rejected
     const fakePickupRes = await clerk.post(`/api/v1/staff/orders/${orderId}/transitions`).send({
       action: 'PICKUP',
       item_ids: [itemId],
-      version: 1,
+      version: 2,
     });
     expect(fakePickupRes.status).toBe(400);
     expect(fakePickupRes.body.error.code).toBe('INVALID_INPUT');
 
     const detail = await clerk.get(`/api/v1/staff/orders/${orderId}`);
-    expect(detail.body.status).toBe('RECEIVED');
-    expect(detail.body.version).toBe(1);
-    expect(detail.body.raw_log_count).toBe(1);
+    expect(detail.body.status).toBe('READY');
+    expect(detail.body.version).toBe(2);
+    expect(detail.body.raw_log_count).toBe(2);
   });
 
   it('T03: Mixed progress rejects whole-order pickup & rejects partial-invalid batch atomically', async () => {
@@ -1145,21 +1157,38 @@ describe('Dry Cleaning Shop System — Phase 1 Acceptance Tests (T01–T19)', ()
     expect(uploadLocked.status).toBe(409);
   });
 
-  it('T20: Single-owner no-login mode, fuzzy keyword search, and direct counter pickup', async () => {
+  it('T20: Single-owner no-login mode, brand/tag_no, phone-tail sort, and 2-state direct settle', async () => {
     const ownerHarness = await setupHarness({ singleOwnerMode: true });
 
-    // No login needed in single-owner mode
+    // No login needed in single-owner mode; create two orders to verify phone-tail ascending sort
     const created = await request(ownerHarness.app).post('/api/v1/staff/orders').send({
       customer_name: '李奶奶（自营演示）',
       phone: '13800138200',
       amount_fen: 2600,
       expected_pickup_date: '2027-01-05',
       create_request_id: generateUuid(),
-      items: [{ garment_type: '羽绒服', quantity: 1 }],
+      items: [{ garment_type: '羽绒服', brand: '波司登', tag_no: '8200', quantity: 1 }],
     });
     expect(created.status).toBe(201);
+    expect(created.body.items[0].brand).toBe('波司登');
+    expect(created.body.items[0].tag_no).toBe('8200');
     const orderId = created.body.id;
     const itemId = created.body.items[0].id;
+
+    const createdLowerTail = await request(ownerHarness.app).post('/api/v1/staff/orders').send({
+      customer_name: '王伯伯（自营演示）',
+      phone: '13800130012',
+      amount_fen: 1800,
+      expected_pickup_date: '2027-01-05',
+      create_request_id: generateUuid(),
+      items: [{ garment_type: '外套', brand: '优衣库', tag_no: '0012', quantity: 1 }],
+    });
+    expect(createdLowerTail.status).toBe(201);
+
+    // view=all sorts unsettled orders ascending by 4-digit phone tail
+    const allRes = await request(ownerHarness.app).get('/api/v1/staff/orders?view=all');
+    expect(allRes.status).toBe(200);
+    expect(allRes.body.orders.map((o: { phone_tail: string }) => o.phone_tail)).toEqual(['0012', '8200']);
 
     // Fuzzy search by partial name or tail phone
     const byName = await request(ownerHarness.app)
@@ -1174,38 +1203,130 @@ describe('Dry Cleaning Shop System — Phase 1 Acceptance Tests (T01–T19)', ()
     expect(byTail.status).toBe(200);
     expect(byTail.body.total).toBe(1);
 
-    // Direct pickup rejected while not READY
-    const earlyPickup = await request(ownerHarness.app)
-      .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
-      .send({ version: 1, item_ids: [itemId] });
-    expect(earlyPickup.status).toBe(409);
-
-    // Wash -> Ready -> Direct pickup without pickup code
-    await request(ownerHarness.app).post(`/api/v1/staff/orders/${orderId}/transitions`).send({
-      action: 'START_WASH',
-      item_ids: [itemId],
-      version: 1,
-    });
-    await request(ownerHarness.app).post(`/api/v1/staff/orders/${orderId}/transitions`).send({
-      action: 'MARK_READY',
-      item_ids: [itemId],
-      version: 2,
-      rack_no: 'A-01',
-    });
-
+    // 2-state flow: direct settlement directly from RECEIVED -> PICKED_UP
     const directOk = await request(ownerHarness.app)
       .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
-      .send({ version: 3, item_ids: [itemId] });
+      .send({ version: 1, item_ids: [itemId] });
     expect(directOk.status).toBe(200);
     expect(directOk.body.status).toBe('PICKED_UP');
     expect(directOk.body.picked_up_count).toBe(1);
 
+    // Settled order moves to completed view and leaves unsettled all view
+    const completedRes = await request(ownerHarness.app).get('/api/v1/staff/orders?view=completed');
+    expect(completedRes.status).toBe(200);
+    expect(completedRes.body.orders.some((o: { id: string }) => o.id === orderId)).toBe(true);
+
     // Duplicate direct pickup still blocked as ALREADY_PICKED_UP
     const dupDirect = await request(ownerHarness.app)
       .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
-      .send({ version: 3, item_ids: [itemId] });
+      .send({ version: 2, item_ids: [itemId] });
     expect(dupDirect.status).toBe(409);
     expect(dupDirect.body.error.code).toBe('ALREADY_PICKED_UP');
+
+    await ownerHarness.cleanup();
+  });
+
+  it('T21: One-sentence voice order parser extracts customer, phone, items, brand, wash method, note, amount, and date', async () => {
+    const ownerHarness = await setupHarness({ singleOwnerMode: true });
+
+    const res = await request(ownerHarness.app)
+      .post('/api/v1/staff/ai/voice-order')
+      .send({
+        text: '张阿姨 13800138103，两件波司登黑色羽绒服水洗，左袖油点，一件耐克外套干洗，一共80块，后天取',
+        known_brands: ['波司登', '耐克', '鄂尔多斯'],
+        today: '2026-12-29',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.customer_name).toBe('张阿姨');
+    expect(res.body.phone).toBe('13800138103');
+    expect(res.body.phone_tail).toBe('8103');
+    expect(res.body.amount_yuan).toBe('80');
+    expect(res.body.expected_pickup_date).toBe('2026-12-31');
+    expect(res.body.items).toHaveLength(2);
+    expect(res.body.items[0]).toMatchObject({
+      garment_type: '羽绒服',
+      quantity: 2,
+      brand: '波司登',
+      service_type: '水洗',
+    });
+    expect(res.body.items[0].note).toContain('油点');
+    expect(res.body.items[1]).toMatchObject({
+      garment_type: '外套',
+      quantity: 1,
+      brand: '耐克',
+      service_type: '干洗',
+    });
+    expect(res.body.missing_fields).toEqual([]);
+
+    await ownerHarness.cleanup();
+  });
+
+  it('T22: Billing stats endpoint aggregates total, settled, open amounts in exact integer fen', async () => {
+    const ownerHarness = await setupHarness({ singleOwnerMode: true });
+
+    const o1 = await request(ownerHarness.app).post('/api/v1/staff/orders').send({
+      customer_name: '账单甲',
+      phone: '13800138901',
+      amount_fen: 5000,
+      expected_pickup_date: '2027-01-05',
+      create_request_id: generateUuid(),
+      items: [{ garment_type: '羽绒服', brand: '波司登', quantity: 2 }],
+    });
+    const o2 = await request(ownerHarness.app).post('/api/v1/staff/orders').send({
+      customer_name: '账单乙',
+      phone: '13800138902',
+      amount_fen: 3000,
+      expected_pickup_date: '2027-01-05',
+      create_request_id: generateUuid(),
+      items: [{ garment_type: '大衣', brand: '优衣库', quantity: 1 }],
+    });
+    expect(o1.status).toBe(201);
+    expect(o2.status).toBe(201);
+
+    // Settle o2 directly
+    const settleRes = await request(ownerHarness.app)
+      .post(`/api/v1/staff/orders/${o2.body.id}/pickup-direct`)
+      .send({ version: 1, item_ids: [o2.body.items[0].id] });
+    expect(settleRes.status).toBe(200);
+
+    const statsRes = await request(ownerHarness.app).get('/api/v1/staff/stats/billing?range=all');
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.body.summary).toMatchObject({
+      total_orders: 2,
+      total_items: 3,
+      total_amount_fen: 8000,
+      settled_orders: 1,
+      settled_amount_fen: 3000,
+      open_orders: 1,
+      open_amount_fen: 5000,
+      avg_order_fen: 4000,
+    });
+    expect(statsRes.body.daily.length).toBeGreaterThanOrEqual(1);
+    expect(statsRes.body.top_garments[0]).toMatchObject({ name: '羽绒服', count: 2 });
+    expect(statsRes.body.top_brands.some((b: { name: string }) => b.name === '波司登')).toBe(true);
+
+    // T23: AI billing query on exact real DB data
+    const aiRev = await request(ownerHarness.app)
+      .post('/api/v1/staff/ai/billing-query')
+      .send({ question: '一共收了多少钱？还有多少未结单？' });
+    expect(aiRev.status).toBe(200);
+    expect(aiRev.body.answer).toContain('80.00');
+    expect(aiRev.body.answer).toContain('50.00');
+
+    const aiCust = await request(ownerHarness.app)
+      .post('/api/v1/staff/ai/billing-query')
+      .send({ question: '查一下尾号 8901 的账单' });
+    expect(aiCust.status).toBe(200);
+    expect(aiCust.body.answer).toContain('账单甲');
+    expect(aiCust.body.matched_orders).toHaveLength(1);
+
+    const aiTop = await request(ownerHarness.app)
+      .post('/api/v1/staff/ai/billing-query')
+      .send({ question: '洗得最多的是什么衣服和品牌？' });
+    expect(aiTop.status).toBe(200);
+    expect(aiTop.body.answer).toContain('羽绒服');
+    expect(aiTop.body.answer).toContain('波司登');
 
     await ownerHarness.cleanup();
   });
