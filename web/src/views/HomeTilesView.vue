@@ -3,15 +3,17 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   AlertTriangle,
-  Archive,
   ClipboardList,
   Clock,
   PackageCheck,
   RefreshCw,
-  Search,
   Shirt,
 } from 'lucide-vue-next';
-import { api } from '../api/client';
+import { api, type OrderSummary } from '../api/client';
+import { formatFenToYuan } from '../utils/money';
+import DraggableWindow from '../components/DraggableWindow.vue';
+import StatusPill from '../components/StatusPill.vue';
+import OrderDetailModal from '../components/OrderDetailModal.vue';
 
 const router = useRouter();
 const searchInput = ref('');
@@ -22,6 +24,13 @@ const stats = ref({
   overdue: 0,
   carryOver: 0,
 });
+
+// Floating draggable search results window (zero page jump, zero duplicate tile)
+const searchWindowOpen = ref(false);
+const searching = ref(false);
+const searchResults = ref<OrderSummary[]>([]);
+const searchError = ref('');
+const activeOrderId = ref<string | null>(null);
 
 async function loadStats() {
   loading.value = true;
@@ -45,9 +54,21 @@ async function loadStats() {
   }
 }
 
-function submitQuickSearch() {
-  const q = searchInput.value.trim();
-  router.push(q ? { path: '/staff/search', query: { q } } : '/staff/search');
+async function submitQuickSearch() {
+  const kw = searchInput.value.trim();
+  if (!kw) return;
+  searchWindowOpen.value = true;
+  searching.value = true;
+  searchError.value = '';
+  try {
+    const res = await api.searchOrders({ keyword: kw });
+    searchResults.value = res.orders;
+  } catch (err) {
+    searchError.value = err instanceof Error ? err.message : '搜索失败';
+    searchResults.value = [];
+  } finally {
+    searching.value = false;
+  }
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -63,13 +84,10 @@ function onKeyDown(e: KeyboardEvent) {
     router.push({ path: '/staff/queue', query: { tab: 'today' } });
   } else if (e.key === 'F4') {
     e.preventDefault();
-    router.push({ path: '/staff/queue', query: { tab: 'ready' } });
+    router.push({ path: '/staff/queue', query: { tab: 'overdue' } });
   } else if (e.key === 'F5') {
     e.preventDefault();
-    router.push({ path: '/staff/queue', query: { tab: 'overdue' } });
-  } else if (e.key === 'F6') {
-    e.preventDefault();
-    router.push('/staff/search');
+    router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } });
   }
 }
 
@@ -86,7 +104,7 @@ onUnmounted(() => {
 <template>
   <div class="launchpad-bg">
     <div class="launchpad-container">
-      <!-- Clean White Top Bar: Logo + Search + Top-Right Refresh -->
+      <!-- Top Bar: Brand + Quick Search (Only Search Entry!) + Top-Right Refresh -->
       <header class="lp-header">
         <div class="lp-brand">
           <div class="lp-logo-box">
@@ -118,40 +136,33 @@ onUnmounted(() => {
         </button>
       </header>
 
-      <!-- Zero-Duplicate 4-Col Metro Grid (White base + Blue / Green / Orange) -->
+      <!-- Ultra-Clean 5-Tile Zero-Duplicate Grid (White Base + Blue / Green / Orange) -->
       <main class="metro-grid">
-        <!-- Left 2x2 Hero Tile: 收衣 F1 (Cobalt Blue) -->
+        <!-- Left 2x2 Hero: 收衣 F1 (Cobalt Blue) -->
         <button type="button" class="tile tile-hero" @click="router.push('/staff/intake')">
           <div class="tile-hero-icon">
-            <Shirt :size="68" :stroke-width="1.9" />
+            <Shirt :size="72" :stroke-width="1.9" />
             <span class="hero-plus">+</span>
           </div>
           <div class="tile-title-lg">收衣 <span class="fkey">F1</span></div>
-          <div class="tile-sub">拍照自动打水印 · 语音记详情 · AI 备注归类</div>
+          <div class="tile-sub">开单 · 水印拍照 · 语音录入</div>
         </button>
 
-        <!-- Row 1 Right-1: 自取核销 F2 (Solid Emerald Green) -->
+        <!-- Row 1 Right-1: 自取核销 F2 (Emerald Green) -->
         <button type="button" class="tile tile-emerald" @click="router.push('/staff/pickup')">
-          <PackageCheck :size="40" :stroke-width="2" />
+          <PackageCheck :size="42" :stroke-width="2" />
           <div class="tile-title">自取核销 <span class="fkey">F2</span></div>
           <div class="tile-badge solid tabular-nums">{{ stats.ready }} 单可取</div>
         </button>
 
-        <!-- Row 1 Right-2: 今日订单 F3 (Clean White/Slate) -->
+        <!-- Row 1 Right-2: 今日订单 F3 (Clean White) -->
         <button type="button" class="tile tile-neutral" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
           <div class="tile-icon-circle icon-slate"><ClipboardList :size="28" :stroke-width="2" /></div>
           <div class="tile-title">今日订单 <span class="fkey">F3</span></div>
           <div class="tile-badge neutral tabular-nums">{{ stats.today }} 单</div>
         </button>
 
-        <!-- Row 2 Right-1: 待取上架 F4 (Soft Emerald) -->
-        <button type="button" class="tile tile-emerald-soft" @click="router.push({ path: '/staff/queue', query: { tab: 'ready' } })">
-          <div class="tile-icon-circle icon-emerald"><Archive :size="28" :stroke-width="2" /></div>
-          <div class="tile-title">待取上架 <span class="fkey">F4</span></div>
-          <div class="tile-badge emerald">货架管理 / 返洗</div>
-        </button>
-
-        <!-- Row 2 Right-2: 逾期未取 F5 (Warm Orange / Soft Orange) -->
+        <!-- Row 2 Right-1: 逾期未取 F4 (Warm Orange / Soft Orange) -->
         <button
           type="button"
           class="tile"
@@ -159,39 +170,71 @@ onUnmounted(() => {
           @click="router.push({ path: '/staff/queue', query: { tab: 'overdue' } })"
         >
           <div v-if="stats.overdue === 0" class="tile-icon-circle icon-orange"><Clock :size="28" :stroke-width="2" /></div>
-          <Clock v-else :size="40" :stroke-width="2" />
-          <div class="tile-title">逾期未取 <span class="fkey">F5</span></div>
+          <Clock v-else :size="42" :stroke-width="2" />
+          <div class="tile-title">逾期未取 <span class="fkey">F4</span></div>
           <div class="tile-badge tabular-nums" :class="stats.overdue > 0 ? 'solid' : 'orange'">{{ stats.overdue }} 单逾期</div>
         </button>
 
-        <!-- Bottom Row Left: 跨日期找单 F6 (Clean White) -->
-        <button type="button" class="tile tile-wide tile-neutral" @click="router.push('/staff/search')">
-          <div class="tile-icon-circle icon-slate"><Search :size="24" /></div>
-          <div class="tile-wide-text">
-            <strong>跨日期找单 <span class="fkey">F6</span></strong>
-            <span>按姓名、手机号、尾号或单号查历史订单与水印照</span>
-          </div>
-        </button>
-
-        <!-- Bottom Row Right: 往日 / 异常 (Soft Orange) -->
+        <!-- Row 2 Right-2: 往日 / 异常 F5 (Soft Orange) -->
         <button
           type="button"
-          class="tile tile-wide tile-orange-soft"
+          class="tile tile-orange-soft"
           @click="router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } })"
         >
-          <div class="tile-icon-circle icon-orange"><AlertTriangle :size="24" /></div>
-          <div class="tile-wide-text">
-            <strong>往日未完成 / 异常</strong>
-            <span class="tabular-nums">{{ stats.carryOver }} 单待处理 · 查看往日洗护与异常挂起</span>
-          </div>
+          <div class="tile-icon-circle icon-orange"><AlertTriangle :size="28" :stroke-width="2" /></div>
+          <div class="tile-title">往日 / 异常 <span class="fkey">F5</span></div>
+          <div class="tile-badge orange tabular-nums">{{ stats.carryOver }} 单待处理</div>
         </button>
       </main>
 
       <footer class="lp-footer">
-        <span>店名：洁净小铺（自家干洗店）</span>
-        <span>电脑 / 手机自适应 · 免登录即开即用</span>
+        <span>店名：洁净小铺</span>
+        <span>电脑 / 手机自适应 · 弹窗支持拖动</span>
       </footer>
     </div>
+
+    <!-- Draggable Search Results Floating Window -->
+    <DraggableWindow
+      v-if="searchWindowOpen"
+      title="找单结果"
+      :subtitle="`关键词：${searchInput}`"
+      :width="560"
+      @close="searchWindowOpen = false"
+    >
+      <div v-if="searching" class="muted" style="padding: 16px; text-align: center;">正在搜索...</div>
+      <div v-else-if="searchError" class="banner banner-rose">{{ searchError }}</div>
+      <div v-else-if="searchResults.length === 0" class="muted" style="padding: 20px; text-align: center;">
+        没有找到匹配订单，可以换姓名或手机尾号试试
+      </div>
+      <div v-else style="display: flex; flex-direction: column; gap: 10px;">
+        <div
+          v-for="o in searchResults"
+          :key="o.id"
+          class="card"
+          style="margin-top: 0; cursor: pointer;"
+          @click="activeOrderId = o.id"
+        >
+          <div class="row-between">
+            <div>
+              <strong>{{ o.customer_name }}</strong>
+              <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.phone }}</span>
+            </div>
+            <StatusPill :status="o.status" />
+          </div>
+          <div class="row-between" style="margin-top: 6px; font-size: 13px; color: var(--ink-secondary);">
+            <span class="tabular-nums">{{ o.order_no }} · {{ o.item_count }} 件</span>
+            <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
+          </div>
+        </div>
+      </div>
+    </DraggableWindow>
+
+    <OrderDetailModal
+      v-if="activeOrderId"
+      :order-id="activeOrderId"
+      @close="activeOrderId = null"
+      @updated="() => { loadStats(); submitQuickSearch(); }"
+    />
   </div>
 </template>
 
@@ -203,19 +246,18 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 20px 16px;
+  padding: 24px 16px;
 }
 
 .launchpad-container {
   width: 100%;
-  max-width: 1040px;
+  max-width: 980px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
-/* White Base Header */
 .lp-header {
   background: #FFFFFF;
   border: 1px solid #E2E9F3;
@@ -312,24 +354,23 @@ onUnmounted(() => {
   color: #2C405A;
   font-size: 14px;
   font-weight: 700;
-  transition: background-color 0.15s ease;
 }
 
 .lp-refresh-btn:hover:not(:disabled) {
   background: #E4ECF7;
 }
 
-/* 4-Col Balanced Metro Grid */
+/* Balanced 4-col x 2-row Grid (5 clean tiles total) */
 .metro-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-auto-rows: minmax(154px, auto);
+  grid-auto-rows: minmax(174px, auto);
   gap: 14px;
 }
 
 .tile {
-  border-radius: 14px;
-  padding: 18px;
+  border-radius: 16px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -343,14 +384,13 @@ onUnmounted(() => {
 
 .tile:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 20px rgba(19, 34, 56, 0.1);
+  box-shadow: 0 10px 24px rgba(19, 34, 56, 0.1);
 }
 
 .tile:active {
   transform: scale(0.985);
 }
 
-/* Color 1: Cobalt Blue (收衣主入口) */
 .tile-hero {
   grid-column: span 2;
   grid-row: span 2;
@@ -358,19 +398,11 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
-/* Color 2: Emerald Green (取衣与上架) */
 .tile-emerald {
   background: #0E8A5F;
   color: #FFFFFF;
 }
 
-.tile-emerald-soft {
-  background: #EAF7F1;
-  border-color: #C2E8D8;
-  color: #132238;
-}
-
-/* Color 3: Warm Orange (逾期与异常提醒) */
 .tile-orange {
   background: #E87A08;
   color: #FFFFFF;
@@ -382,7 +414,6 @@ onUnmounted(() => {
   color: #132238;
 }
 
-/* Neutral White Card (日常列表与找单) */
 .tile-neutral {
   background: #FFFFFF;
   border-color: #DCE5F2;
@@ -390,16 +421,14 @@ onUnmounted(() => {
 }
 
 .tile-icon-circle {
-  width: 52px;
-  height: 52px;
-  border-radius: 13px;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
 }
 
-.icon-emerald { background: #D1F0E2; color: #0E8A5F; }
 .icon-orange { background: #FDE5C6; color: #D96B0B; }
 .icon-slate { background: #EEF3F9; color: #364B66; }
 
@@ -414,18 +443,18 @@ onUnmounted(() => {
   position: absolute;
   right: -6px;
   bottom: -4px;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 999px;
   background: #FFFFFF;
   color: #1668E3;
   font-size: 22px;
   font-weight: 900;
-  line-height: 26px;
+  line-height: 28px;
 }
 
 .tile-title-lg {
-  font-size: 28px;
+  font-size: 30px;
   font-weight: 800;
 }
 
@@ -442,7 +471,7 @@ onUnmounted(() => {
 .tile-badge {
   font-size: 13px;
   font-weight: 700;
-  padding: 2px 11px;
+  padding: 3px 12px;
   border-radius: 999px;
 }
 
@@ -456,11 +485,6 @@ onUnmounted(() => {
   color: #485E7A;
 }
 
-.tile-badge.emerald {
-  background: #D1F0E2;
-  color: #0A6E4B;
-}
-
 .tile-badge.orange {
   background: #FDE5C6;
   color: #B85504;
@@ -471,31 +495,6 @@ onUnmounted(() => {
   font-weight: 700;
   opacity: 0.65;
   margin-left: 2px;
-}
-
-.tile-wide {
-  grid-column: span 2;
-  min-height: 92px;
-  flex-direction: row;
-  justify-content: flex-start;
-  gap: 14px;
-  text-align: left;
-  padding: 16px 22px;
-}
-
-.tile-wide-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.tile-wide-text strong {
-  font-size: 17px;
-}
-
-.tile-wide-text span {
-  font-size: 13px;
-  color: #5B6F88;
 }
 
 .lp-footer {
@@ -533,20 +532,14 @@ onUnmounted(() => {
 
   .metro-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: minmax(124px, auto);
+    grid-auto-rows: minmax(136px, auto);
     gap: 10px;
   }
 
   .tile-hero {
     grid-column: span 2;
     grid-row: span 1;
-    min-height: 154px;
-  }
-
-  .tile-wide {
-    grid-column: span 2;
-    min-height: 78px;
-    padding: 14px 16px;
+    min-height: 164px;
   }
 
   .fkey {

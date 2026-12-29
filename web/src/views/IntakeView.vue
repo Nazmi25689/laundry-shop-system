@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
+  Camera,
   CheckCircle2,
-  Copy,
   Mic,
   MicOff,
   Minus,
@@ -21,6 +21,7 @@ import {
   parseYuanToFen,
 } from '../utils/money';
 import { startChineseSpeech, type SpeechController } from '../utils/speech';
+import DraggableWindow from '../components/DraggableWindow.vue';
 import WatermarkCameraBox, { type PendingWatermarkPhoto } from '../components/WatermarkCameraBox.vue';
 
 interface DraftGarmentItem {
@@ -52,8 +53,8 @@ const GARMENT_PRESETS = [
 
 const COLOR_CHIPS = ['黑色', '白色', '米色', '藏青', '灰色', '棕色', '红色'];
 const SERVICE_CHIPS = ['干洗', '水洗', '精洗', '熨烫'];
-const DAMAGE_CHIPS = ['已确认无旧损', '原有缺扣', '袖口磨损', '原有污渍', '开线/勾丝'];
-const ACCESSORY_CHIPS = ['腰带随衣', '腰带顾客已带走', '帽子毛领随衣', '无附件'];
+const DAMAGE_CHIPS = ['无旧损', '原有缺扣', '袖口磨损', '原有污渍', '开线/勾丝'];
+const ACCESSORY_CHIPS = ['无附件', '腰带随衣', '腰带顾客已带走', '帽子毛领随衣'];
 
 const router = useRouter();
 const todayStr = getTodayStoreDate();
@@ -66,12 +67,18 @@ const expectedPickupDate = ref(addDaysToIsoDate(todayStr, 3));
 const orderNote = ref('');
 const items = ref<DraftGarmentItem[]>([]);
 
-// Idempotency token stays fixed across retries for the same draft
 const createRequestId = ref(generateRequestUuid());
 const draftUnsavedWarning = ref('');
 const duplicateOrderId = ref('');
 
-// 4A AI note-tags state
+// Draggable Window 1: Per-item detail + Watermark Camera
+const editingItemIndex = ref<number | null>(null);
+const editingItem = computed(() =>
+  editingItemIndex.value !== null ? items.value[editingItemIndex.value] ?? null : null,
+);
+
+// Draggable Window 2: 4A AI Note-Tags
+const aiWindowOpen = ref(false);
 const aiInputText = ref('');
 const aiListening = ref(false);
 const aiSpeechHint = ref('');
@@ -79,14 +86,13 @@ const aiBusy = ref(false);
 const aiDraft = ref<AiNoteTagResponse | null>(null);
 let aiSpeechCtrl: SpeechController | null = null;
 
-// Submission & success modal
+// Submission & success window
 const submitting = ref(false);
 const submitProgress = ref('');
 const errorMsg = ref('');
 const createdReceipt = ref<{
   id: string;
   order_no: string;
-  pickup_code: string;
   customer_name: string;
   item_count: number;
   amount_fen: number;
@@ -120,6 +126,7 @@ function addGarment(typeName: string) {
 function decrementGarment(typeName: string) {
   for (let i = items.value.length - 1; i >= 0; i--) {
     if (items.value[i].garment_type === typeName) {
+      if (editingItemIndex.value === i) editingItemIndex.value = null;
       items.value.splice(i, 1);
       return;
     }
@@ -127,6 +134,7 @@ function decrementGarment(typeName: string) {
 }
 
 function removeItemAt(idx: number) {
+  if (editingItemIndex.value === idx) editingItemIndex.value = null;
   items.value.splice(idx, 1);
 }
 
@@ -139,24 +147,30 @@ async function lookupCustomerByPhone() {
       if (!customerName.value.trim()) {
         customerName.value = res.customer_profile.name;
       }
-      customerHint.value = `老客档案：${res.customer_profile.name}（历史 ${res.total} 单，本单可改称呼）`;
+      customerHint.value = `老客：${res.customer_profile.name}（历史 ${res.total} 单）`;
     } else {
-      customerHint.value = '新顾客，提交后将自动建档';
+      customerHint.value = '新顾客，开单自动建档';
     }
   } catch {
-    // non-blocking helper
+    // non-blocking
   }
 }
 
 function buildItemDefaultWatermarkDetail(item: DraftGarmentItem): string {
-  const parts = [
+  return [
     item.color ? `${item.color}${item.garment_type}` : item.garment_type,
     item.service_type,
     item.existing_damage,
     item.accessories,
     item.note,
-  ].filter(Boolean);
-  return parts.join('，');
+  ]
+    .filter(Boolean)
+    .join('，');
+}
+
+function summarizeItem(item: DraftGarmentItem): string {
+  const parts = [item.color, item.service_type, item.existing_damage, item.accessories, item.note].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : '点右侧补充细节或拍照打水印';
 }
 
 function toggleAiVoice() {
@@ -173,7 +187,7 @@ function toggleAiVoice() {
       if (finalChunk) {
         const sep = aiInputText.value.trim() ? '，' : '';
         aiInputText.value = `${aiInputText.value.trim()}${sep}${finalChunk.trim()}`;
-        aiSpeechHint.value = '语音已转文字，可点「AI 按件归类草稿」';
+        aiSpeechHint.value = '语音已填入，可点「生成归类草稿」';
       }
     },
     onError(msg) {
@@ -188,13 +202,10 @@ function toggleAiVoice() {
 
 async function runAiNoteTags() {
   if (items.value.length === 0) {
-    errorMsg.value = '请先点选至少一件衣物，再用 AI 按件归类备注';
+    errorMsg.value = '请先点选至少一件衣物';
     return;
   }
-  if (!aiInputText.value.trim()) {
-    errorMsg.value = '请先输入或语音口述衣物备注';
-    return;
-  }
+  if (!aiInputText.value.trim()) return;
   aiBusy.value = true;
   errorMsg.value = '';
   try {
@@ -206,7 +217,7 @@ async function runAiNoteTags() {
       aiInputText.value.trim(),
     );
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : 'AI 归类失败，请直接手工填写';
+    errorMsg.value = err instanceof Error ? err.message : 'AI 归类失败';
   } finally {
     aiBusy.value = false;
   }
@@ -219,12 +230,11 @@ function applyAiSuggestion(tempItemNo: number) {
   if (!s || !target) return;
 
   if (s.tags.length > 0) {
-    const merged = [target.note, ...s.tags].filter(Boolean).join('；');
-    target.note = merged;
+    target.note = [target.note, ...s.tags].filter(Boolean).join('；');
   }
   if (s.existing_damage.length > 0) {
     target.existing_damage = [target.existing_damage, ...s.existing_damage]
-      .filter((x) => x && x !== '已确认无旧损')
+      .filter((x) => x && x !== '无旧损')
       .join('；');
   }
   if (s.accessories.length > 0) {
@@ -241,15 +251,15 @@ async function submitOrder() {
     return;
   }
   if (!phone.value.trim()) {
-    errorMsg.value = '请填写完整手机号';
+    errorMsg.value = '请填写顾客手机号';
     return;
   }
   if (items.value.length === 0) {
-    errorMsg.value = '请至少选择一件衣物';
+    errorMsg.value = '请至少点选一件衣物';
     return;
   }
   if (parsedFen.value === null) {
-    errorMsg.value = '请输入正确的整单应收金额（最多两位小数，如 39.90）';
+    errorMsg.value = '请输入正确的整单应收金额（如 39.90）';
     return;
   }
   if (expectedPickupDate.value < todayStr) {
@@ -258,7 +268,7 @@ async function submitOrder() {
   }
 
   submitting.value = true;
-  submitProgress.value = '正在提交收衣单...';
+  submitProgress.value = '开单中...';
 
   try {
     const res = await api.createOrder({
@@ -280,7 +290,6 @@ async function submitOrder() {
       })),
     });
 
-    // Upload all snapped watermarked photos to their exact created item_id
     let uploadedCount = 0;
     const totalPhotos = items.value.reduce((acc, it) => acc + it.photos.length, 0);
     if (totalPhotos > 0) {
@@ -290,7 +299,7 @@ async function submitOrder() {
         if (!createdItem) continue;
         for (const photo of draftItem.photos) {
           uploadedCount++;
-          submitProgress.value = `正在上传水印存证照 (${uploadedCount}/${totalPhotos})...`;
+          submitProgress.value = `上传水印照 (${uploadedCount}/${totalPhotos})...`;
           await api.uploadItemPhoto(res.id, createdItem.id, {
             image_base64: photo.watermarkedDataUrl,
             garment_detail: photo.garmentDetail,
@@ -305,7 +314,6 @@ async function submitOrder() {
     createdReceipt.value = {
       id: res.id,
       order_no: res.order_no,
-      pickup_code: res.pickup_code,
       customer_name: res.customer_name,
       item_count: res.items.length,
       amount_fen: res.amount_fen,
@@ -313,10 +321,10 @@ async function submitOrder() {
     };
   } catch (err) {
     if (err instanceof ApiClientError && err.code === 'DUPLICATE_CREATE') {
-      errorMsg.value = '该收衣草稿已经开过单，系统已自动防止重复开单。';
+      errorMsg.value = '该收衣单已提交过，已自动防止重复开单。';
       duplicateOrderId.value = String(err.details?.order_id || '');
     } else if (err instanceof ApiClientError && err.code === 'NETWORK_ERROR') {
-      draftUnsavedWarning.value = '网络异常，当前草稿【尚未开单】，内容已为您保留，恢复网络后直接点“确认开单”重试即可。';
+      draftUnsavedWarning.value = '网络异常，当前草稿尚未开单，恢复网络后直接点“确认开单”重试即可。';
       errorMsg.value = err.message;
     } else {
       errorMsg.value = err instanceof Error ? err.message : '开单失败，请检查输入';
@@ -335,6 +343,8 @@ function resetForNextOrder() {
   expectedPickupDate.value = addDaysToIsoDate(todayStr, 3);
   orderNote.value = '';
   items.value = [];
+  editingItemIndex.value = null;
+  aiWindowOpen.value = false;
   aiInputText.value = '';
   aiDraft.value = null;
   errorMsg.value = '';
@@ -343,14 +353,10 @@ function resetForNextOrder() {
   createRequestId.value = generateRequestUuid();
   createdReceipt.value = null;
 }
-
-function copyText(val: string) {
-  navigator.clipboard?.writeText(val);
-}
 </script>
 
 <template>
-  <div class="page-pad" style="padding-bottom: 184px;">
+  <div class="page-pad" style="padding-bottom: 148px;">
     <div v-if="draftUnsavedWarning" class="banner banner-amber" style="margin-bottom: 12px;">
       {{ draftUnsavedWarning }}
     </div>
@@ -364,41 +370,47 @@ function copyText(val: string) {
           style="margin-top: 8px;"
           @click="router.push('/staff/queue')"
         >
-          去队列查看已开订单
+          查看订单队列
         </button>
       </div>
     </div>
 
-    <!-- Step 1: Customer Info -->
+    <!-- Compact Card 1: Customer Info -->
     <section class="card">
-      <h2 class="section-title">1. 顾客信息（先输手机号查老客）</h2>
-      <div class="row-gap" style="margin-bottom: 10px;">
-        <input
-          v-model="phone"
-          class="input tabular-nums"
-          type="tel"
-          placeholder="输入顾客手机号"
-          @blur="lookupCustomerByPhone"
-        />
-        <button type="button" class="btn btn-soft" style="flex-shrink: 0;" @click="lookupCustomerByPhone">
-          <Search :size="17" /> 查老客
-        </button>
-      </div>
-      <div v-if="customerHint" class="muted" style="margin-bottom: 10px; color: var(--brand-blue-dark); font-weight: 600;">
-        {{ customerHint }}
-      </div>
-      <div>
-        <label class="field-label">取衣人姓名 / 称呼（自动印在拍照水印左下角）</label>
-        <input v-model="customerName" class="input" placeholder="例如：张阿姨 / 李先生" />
+      <div class="two-col">
+        <div>
+          <label class="field-label">顾客手机号</label>
+          <div class="row-gap">
+            <input
+              v-model="phone"
+              class="input tabular-nums"
+              type="tel"
+              placeholder="输入顾客手机号"
+              @blur="lookupCustomerByPhone"
+            />
+            <button type="button" class="btn btn-soft btn-sm" style="height: 46px; flex-shrink: 0;" @click="lookupCustomerByPhone">
+              <Search :size="16" />
+            </button>
+          </div>
+          <div v-if="customerHint" class="muted" style="margin-top: 4px; color: var(--brand-blue-dark);">
+            {{ customerHint }}
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">取衣人姓名</label>
+          <input v-model="customerName" class="input" placeholder="如：张阿姨" />
+        </div>
       </div>
     </section>
 
-    <!-- Step 2: CleanCloud + YiXiaoMan 3-column Garment Grid -->
+    <!-- Compact Card 2: Garment Picker + Lightweight 1-line Item Summary -->
     <section class="card">
-      <h2 class="section-title">
-        <span>2. 点选衣物加件</span>
+      <div class="section-title">
+        <span>点选衣物</span>
         <span class="pill pill-received">已选 {{ items.length }} 件</span>
-      </h2>
+      </div>
+
       <div class="garment-grid">
         <div
           v-for="preset in GARMENT_PRESETS"
@@ -424,126 +436,211 @@ function copyText(val: string) {
           </div>
         </div>
       </div>
+
+      <!-- Compact 1-line item rows (details & watermark camera open in a DraggableWindow!) -->
+      <div v-if="items.length > 0" class="compact-item-list">
+        <div v-for="(item, idx) in items" :key="item.localId" class="compact-item-row">
+          <div class="compact-item-info" @click="editingItemIndex = idx">
+            <div class="row-gap" style="flex-wrap: wrap;">
+              <strong>#{{ idx + 1 }} {{ item.garment_type }}</strong>
+              <span v-if="item.photos.length > 0" class="pill pill-ready">
+                已拍 {{ item.photos.length }} 张水印照
+              </span>
+            </div>
+            <div class="muted compact-summary">{{ summarizeItem(item) }}</div>
+          </div>
+          <div class="row-gap" style="flex-shrink: 0;">
+            <button type="button" class="btn btn-soft btn-sm" @click="editingItemIndex = idx">
+              <Camera :size="15" /> 拍照 / 细节
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" style="color: var(--accent-rose); padding: 0 9px;" @click="removeItemAt(idx)">
+              <Trash2 :size="15" />
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <!-- Step 3: Per-item details + Watermark Camera -->
-    <section v-if="items.length > 0" class="card">
-      <h2 class="section-title">3. 逐件核对、拍照水印与附件</h2>
-      <div class="muted" style="margin-bottom: 10px;">
-        收衣提醒：检查衣袋、核对原有破损与附件归属；拍照会自动在左下角印上时间、姓名、电话与衣物详情。
+    <!-- Compact Card 3: Amount & Pickup Date -->
+    <section class="card">
+      <div class="two-col">
+        <div>
+          <label class="field-label">整单应收（元）</label>
+          <input
+            v-model="amountYuan"
+            class="input tabular-nums"
+            inputmode="decimal"
+            placeholder="如：39.90"
+          />
+        </div>
+        <div>
+          <label class="field-label">预计取衣日</label>
+          <input v-model="expectedPickupDate" type="date" class="input tabular-nums" :min="todayStr" />
+        </div>
       </div>
+    </section>
 
-      <div v-for="(item, idx) in items" :key="item.localId" class="draft-item">
-        <div class="row-between" style="margin-bottom: 8px;">
-          <strong style="font-size: 16px;">#{{ idx + 1 }} {{ item.garment_type }}</strong>
-          <button type="button" class="btn btn-outline btn-sm" style="color: var(--accent-rose);" @click="removeItemAt(idx)">
-            <Trash2 :size="14" /> 移除
-          </button>
+    <!-- Fixed Bottom Submit Bar (with Draggable AI Window trigger) -->
+    <div class="intake-sticky-bar">
+      <div class="intake-sticky-inner">
+        <div>
+          <div style="font-size: 13px; color: var(--ink-secondary);">
+            共 <strong>{{ items.length }}</strong> 件 · 应收
+          </div>
+          <div class="tabular-nums" style="font-size: 22px; font-weight: 800; color: var(--ink-primary);">
+            ¥{{ parsedFen !== null ? formatFenToYuan(parsedFen) : '0.00' }}
+          </div>
         </div>
-
-        <div class="chip-row" style="margin-bottom: 8px;">
+        <div class="row-gap">
           <button
-            v-for="srv in SERVICE_CHIPS"
-            :key="srv"
+            v-if="items.length > 0"
             type="button"
-            class="chip"
-            :class="{ active: item.service_type === srv }"
-            @click="item.service_type = srv"
+            class="btn btn-soft"
+            @click="aiWindowOpen = true"
           >
-            {{ srv }}
+            <Sparkles :size="17" /> AI 备注
           </button>
-        </div>
-
-        <div class="chip-row" style="margin-bottom: 8px;">
           <button
-            v-for="c in COLOR_CHIPS"
-            :key="c"
             type="button"
-            class="chip"
-            :class="{ active: item.color === c }"
-            @click="item.color = item.color === c ? '' : c"
+            class="btn btn-primary"
+            style="min-width: 132px;"
+            :disabled="submitting"
+            @click="submitOrder"
           >
-            {{ c }}
+            {{ submitting ? (submitProgress || '开单中...') : '确认开单' }}
           </button>
         </div>
+      </div>
+    </div>
 
-        <div style="margin-bottom: 8px;">
-          <label class="field-label">原有破损 / 缺损核对</label>
+    <!-- Draggable Floating Window 1: Single Garment Details + Bottom-Left Watermark Camera -->
+    <DraggableWindow
+      v-if="editingItem && editingItemIndex !== null"
+      :title="`#${editingItemIndex + 1} ${editingItem.garment_type} · 细节与水印拍照`"
+      subtitle="可按住顶栏拖动"
+      :width="560"
+      @close="editingItemIndex = null"
+    >
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <WatermarkCameraBox
+          :customer-name="customerName"
+          :phone="phone"
+          :default-detail="buildItemDefaultWatermarkDetail(editingItem)"
+          :photos="editingItem.photos"
+          @update:photos="editingItem.photos = $event"
+          @detail-change="(val) => { if (editingItem && !editingItem.note && val) editingItem.note = val; }"
+        />
+
+        <div>
+          <label class="field-label">洗护方式</label>
+          <div class="chip-row">
+            <button
+              v-for="srv in SERVICE_CHIPS"
+              :key="srv"
+              type="button"
+              class="chip"
+              :class="{ active: editingItem.service_type === srv }"
+              @click="editingItem.service_type = srv"
+            >
+              {{ srv }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">颜色</label>
+          <div class="chip-row">
+            <button
+              v-for="c in COLOR_CHIPS"
+              :key="c"
+              type="button"
+              class="chip"
+              :class="{ active: editingItem.color === c }"
+              @click="editingItem.color = editingItem.color === c ? '' : c"
+            >
+              {{ c }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">原有破损 / 缺损</label>
           <div class="chip-row" style="margin-bottom: 6px;">
             <button
               v-for="d in DAMAGE_CHIPS"
               :key="d"
               type="button"
               class="chip"
-              :class="{ active: item.existing_damage === d }"
-              @click="item.existing_damage = d"
+              :class="{ active: editingItem.existing_damage === d }"
+              @click="editingItem.existing_damage = d"
             >
               {{ d }}
             </button>
           </div>
-          <input v-model="item.existing_damage" class="input" placeholder="或手动输入原有破损（如：左袖少一颗扣子）" />
+          <input v-model="editingItem.existing_damage" class="input" placeholder="或手写原有破损" />
         </div>
 
-        <div style="margin-bottom: 8px;">
-          <label class="field-label">附件及归属（随衣 / 顾客已带走）</label>
+        <div>
+          <label class="field-label">附件及归属</label>
           <div class="chip-row" style="margin-bottom: 6px;">
             <button
               v-for="a in ACCESSORY_CHIPS"
               :key="a"
               type="button"
               class="chip"
-              :class="{ active: item.accessories === a }"
-              @click="item.accessories = a"
+              :class="{ active: editingItem.accessories === a }"
+              @click="editingItem.accessories = a"
             >
               {{ a }}
             </button>
           </div>
-          <input v-model="item.accessories" class="input" placeholder="如：腰带顾客已带走 / 帽子随衣" />
+          <input v-model="editingItem.accessories" class="input" placeholder="如：腰带顾客已带走" />
         </div>
 
         <div class="two-col">
           <div>
-            <label class="field-label">污渍 / 洗护备注</label>
-            <input v-model="item.note" class="input" placeholder="如：左袖油点" />
+            <label class="field-label">污渍备注</label>
+            <input v-model="editingItem.note" class="input" placeholder="如：左袖油点" />
           </div>
           <div>
-            <label class="field-label">店内号牌（选填）</label>
-            <input v-model="item.tag_no" class="input" placeholder="选填水洗标号" />
+            <label class="field-label">店内水洗标号</label>
+            <input v-model="editingItem.tag_no" class="input" placeholder="选填水洗标号" />
           </div>
         </div>
-
-        <!-- Bottom-left Watermark Camera + Voice Detail -->
-        <WatermarkCameraBox
-          :customer-name="customerName"
-          :phone="phone"
-          :default-detail="buildItemDefaultWatermarkDetail(item)"
-          :photos="item.photos"
-          @update:photos="item.photos = $event"
-          @detail-change="(val) => { if (!item.note && val) item.note = val; }"
-        />
       </div>
-    </section>
 
-    <!-- Step 4: 4A AI Note-Tags Helper -->
-    <section v-if="items.length > 0" class="card">
-      <h2 class="section-title">
-        <span class="row-gap"><Sparkles :size="18" style="color: var(--brand-blue);" /> 4. AI 备注归类（需确认）</span>
-      </h2>
+      <template #footer>
+        <button type="button" class="btn btn-primary btn-block" @click="editingItemIndex = null">
+          保存并返回收衣单
+        </button>
+      </template>
+    </DraggableWindow>
+
+    <!-- Draggable Floating Window 2: 4A AI Voice/Text Note-Tags -->
+    <DraggableWindow
+      v-if="aiWindowOpen"
+      title="AI 按件备注归类"
+      subtitle="草稿需人工点采纳 · 可拖动"
+      :width="520"
+      :offset-x="24"
+      :offset-y="16"
+      @close="aiWindowOpen = false"
+    >
       <div class="muted" style="margin-bottom: 8px;">
-        一次性打字或语音说出多件衣服的污渍和附件，AI 自动拆分成每件的建议草稿，点采纳才会写入。
+        一次性打字或语音说出多件衣服的污渍和附件，AI 自动拆分到对应衣物。
       </div>
       <div class="row-gap" style="align-items: stretch;">
         <textarea
           v-model="aiInputText"
           class="textarea"
-          style="min-height: 68px;"
+          style="min-height: 76px;"
           placeholder="例如：外套左袖油点，原来少一颗扣子。围巾没破，腰带他带走了。"
         />
         <button
           type="button"
           class="btn"
           :class="aiListening ? 'btn-danger' : 'btn-soft'"
-          style="flex-direction: column; min-width: 66px; font-size: 13px;"
+          style="flex-direction: column; min-width: 64px; font-size: 13px;"
           @click="toggleAiVoice"
         >
           <MicOff v-if="aiListening" :size="18" />
@@ -556,12 +653,12 @@ function copyText(val: string) {
       </div>
       <button
         type="button"
-        class="btn btn-soft btn-block"
+        class="btn btn-primary btn-block"
         style="margin-top: 10px;"
         :disabled="aiBusy"
         @click="runAiNoteTags"
       >
-        <Sparkles :size="17" /> {{ aiBusy ? '整理中...' : '生成按件归类草稿' }}
+        <Sparkles :size="17" /> {{ aiBusy ? '整理中...' : '生成归类草稿' }}
       </button>
 
       <div v-if="aiDraft" style="margin-top: 12px;">
@@ -572,106 +669,51 @@ function copyText(val: string) {
           <div class="row-between">
             <strong>第 {{ s.temp_item_no }} 件建议</strong>
             <button type="button" class="btn btn-primary btn-sm" @click="applyAiSuggestion(s.temp_item_no)">
-              采纳到第 {{ s.temp_item_no }} 件
+              采纳
             </button>
           </div>
           <div class="muted" style="margin-top: 4px; color: var(--ink-primary);">
-            <span v-if="s.tags.length">污渍/备注：{{ s.tags.join('、') }}；</span>
-            <span v-if="s.existing_damage.length">原有破损：{{ s.existing_damage.join('、') }}；</span>
+            <span v-if="s.tags.length">污渍：{{ s.tags.join('、') }}；</span>
+            <span v-if="s.existing_damage.length">旧损：{{ s.existing_damage.join('、') }}；</span>
             <span v-if="s.accessories.length">附件：{{ s.accessories.join('、') }}</span>
           </div>
         </div>
         <div v-for="(q, i) in aiDraft.needs_confirmation" :key="i" class="banner banner-amber" style="margin-top: 8px;">
-          <span><strong>待店员确认（{{ q.topic }}）：</strong>{{ q.question }}</span>
+          <span><strong>待确认（{{ q.topic }}）：</strong>{{ q.question }}</span>
         </div>
       </div>
-    </section>
+    </DraggableWindow>
 
-    <!-- Step 5: Date & Note -->
-    <section class="card">
-      <h2 class="section-title">5. 约定日期与应收金额</h2>
-      <div class="two-col">
-        <div>
-          <label class="field-label">整单应收金额（元）</label>
-          <input
-            v-model="amountYuan"
-            class="input tabular-nums"
-            inputmode="decimal"
-            placeholder="例如：39.90"
-          />
-          <div class="muted" style="margin-top: 4px;">仅记应收，收款与储值仍在旧系统</div>
+    <!-- Draggable Floating Window 3: Created Receipt -->
+    <DraggableWindow
+      v-if="createdReceipt"
+      title="收衣开单成功"
+      :width="440"
+      @close="resetForNextOrder"
+    >
+      <div style="text-align: center; padding: 6px 0 12px;">
+        <CheckCircle2 :size="44" style="color: var(--accent-emerald);" />
+        <div style="font-size: 18px; font-weight: 800; margin-top: 6px;">
+          {{ createdReceipt.customer_name }} · {{ createdReceipt.item_count }} 件
         </div>
-        <div>
-          <label class="field-label">预计取衣日期</label>
-          <input v-model="expectedPickupDate" type="date" class="input tabular-nums" :min="todayStr" />
+        <div class="muted tabular-nums" style="margin-top: 4px;">
+          单号 {{ createdReceipt.order_no }} · 应收 ¥{{ formatFenToYuan(createdReceipt.amount_fen) }}
         </div>
       </div>
-      <div style="margin-top: 10px;">
-        <label class="field-label">整单备注（仅店内可见，选填）</label>
-        <input v-model="orderNote" class="input" placeholder="例如：加急周六前洗好" />
+      <div v-if="createdReceipt.uploaded_photo_count > 0" class="banner banner-emerald">
+        已保存 {{ createdReceipt.uploaded_photo_count }} 张左下角水印存证照
       </div>
-    </section>
-
-    <!-- Fixed Submit Bar -->
-    <div class="intake-sticky-bar">
-      <div class="intake-sticky-inner">
-        <div>
-          <div style="font-size: 13px; color: var(--ink-secondary);">
-            共 <strong>{{ items.length }}</strong> 件 · 应收
-          </div>
-          <div class="tabular-nums" style="font-size: 22px; font-weight: 800; color: var(--ink-primary);">
-            ¥{{ parsedFen !== null ? formatFenToYuan(parsedFen) : '0.00' }}
-          </div>
-        </div>
-        <button
-          type="button"
-          class="btn btn-primary"
-          style="min-width: 158px;"
-          :disabled="submitting"
-          @click="submitOrder"
-        >
-          {{ submitting ? (submitProgress || '开单中...') : '确认开单' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- Created Receipt Modal (Simplified: no 6-digit pickup code clutter) -->
-    <div v-if="createdReceipt" class="modal-backdrop">
-      <div class="modal-panel">
-        <div style="text-align: center; padding: 8px 0 12px;">
-          <CheckCircle2 :size="48" style="color: var(--accent-emerald);" />
-          <h2 style="margin: 8px 0 4px;">收衣开单成功！</h2>
-          <p class="muted" style="margin: 0;">订单已进入「今日收衣」队列，洗好后直接在待取列表一键确认取走即可</p>
-        </div>
-
-        <div class="card" style="border-color: var(--brand-blue);">
-          <div class="row-between">
-            <span class="muted">取衣人</span>
-            <strong style="font-size: 18px;">{{ createdReceipt.customer_name }}</strong>
-          </div>
-          <div class="row-between" style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-line);">
-            <span class="muted">订单号</span>
-            <strong class="tabular-nums">{{ createdReceipt.order_no }}</strong>
-          </div>
-          <div class="row-between" style="margin-top: 8px;">
-            <span class="muted">件数 / 整单应收</span>
-            <strong class="tabular-nums">{{ createdReceipt.item_count }} 件 · ¥{{ formatFenToYuan(createdReceipt.amount_fen) }}</strong>
-          </div>
-          <div v-if="createdReceipt.uploaded_photo_count > 0" class="banner banner-emerald" style="margin-top: 10px;">
-            已保存 {{ createdReceipt.uploaded_photo_count }} 张带左下角水印的存证照片
-          </div>
-        </div>
-
-        <div class="row-gap" style="margin-top: 14px;">
+      <template #footer>
+        <div class="row-gap">
           <button type="button" class="btn btn-outline" style="flex: 1;" @click="router.push('/staff/queue')">
-            查看今日队列
+            去队列
           </button>
           <button type="button" class="btn btn-primary" style="flex: 1;" @click="resetForNextOrder">
             继续收下一单
           </button>
         </div>
-      </div>
-    </div>
+      </template>
+    </DraggableWindow>
   </div>
 </template>
 
@@ -679,7 +721,7 @@ function copyText(val: string) {
 .garment-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 9px;
 }
 
 @media (min-width: 820px) {
@@ -691,29 +733,29 @@ function copyText(val: string) {
 .garment-tile {
   border: 1.5px solid var(--border-line);
   border-radius: 12px;
-  padding: 10px 6px;
+  padding: 9px 6px;
   background: #FFFFFF;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
   user-select: none;
 }
 
 .garment-tile.selected {
   border-color: var(--brand-blue);
-  background: #F6F9FF;
+  background: #F4F8FF;
 }
 
 .garment-badge {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 800;
 }
 
@@ -726,13 +768,12 @@ function copyText(val: string) {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 2px;
 }
 
 .step-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   background: var(--brand-blue);
   color: #FFFFFF;
   display: flex;
@@ -740,12 +781,37 @@ function copyText(val: string) {
   justify-content: center;
 }
 
-.draft-item {
-  padding: 12px;
+.compact-item-list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compact-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
   border: 1px solid var(--border-line);
-  border-radius: 12px;
+  border-radius: 11px;
   background: #FAFBFD;
-  margin-top: 10px;
+}
+
+.compact-item-info {
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+.compact-summary {
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .two-col {
