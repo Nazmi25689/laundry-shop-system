@@ -2,6 +2,7 @@
   "name": "laundry-shop-desktop",
   "version": "1.0.0",
   "private": true,
+  "author": "洁净小铺",
   "description": "洁净小铺 · 干洗店管理系统 Windows 桌面软件",
   "main": "main.cjs",
   "scripts": {
@@ -36,15 +37,18 @@
         "nsis",
         "portable"
       ],
-      "icon": "icon.ico",
-      "artifactName": "${productName}-${version}-${target}.${ext}"
+      "icon": "icon.ico"
     },
     "nsis": {
+      "artifactName": "${productName}-${version}-安装版.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "洁净小铺"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-绿色便携版.${ext}"
     }
   }
 }
