@@ -61,17 +61,26 @@ npm test
 
 ## 云端部署（比赛公网可体验链接）
 
-推荐直接部署到支持 Node.js + 托管 PostgreSQL 的平台（如 **Render / Railway / Zeabur**，或自带 Nginx + HTTPS 证书的云服务器）：
+仓库已内置 **`render.yaml`**（Render 一键 Blueprint）与 **`Dockerfile`**（多阶段精简构建），两种方式任选其一即可快速拿到 HTTPS 公网体验链接：
 
-1. 复制 `.env.example` 为 `.env`（或在平台环境变量面板配置）：
-   - `NODE_ENV=production`
-   - `PORT=3001`（或托管平台注入的 `PORT`）
-   - `APP_HMAC_SECRET=<至少 32 位强随机字符串>`
-   - `DATABASE_URL=postgresql://<user>:<pass>@<host>:5432/<db>`
-   - `PHOTO_STORAGE_DIR=/var/data/laundry-photos`（挂载持久化磁盘卷）
-   - （可选）`AI_API_URL`、`AI_API_KEY`、`AI_MODEL`：接入真实 OpenAI 兼容大模型；留空则自动使用内置确定性中文规则引擎。
-2. 构建命令：`npm --prefix server install && npm --prefix web install && npm run build`
-3. 启动命令：`npm start`（如需演示库可先执行一次 `npm run seed:demo`）
-4. **安全与演示提示**：
-   - 公网体验库与自家真实门店数据库务必彻底分开；公网体验库只保留标注“演示”的虚构数据。
-   - 生产环境务必启用 **HTTPS**（登录 Cookie 将自动启用 `Secure` 标志，且手机浏览器网页语音识别可直接生效）。
+### 方式一：Render 一键部署（最推荐，免费自带 HTTPS）
+1. 打开 [Render Dashboard](https://dashboard.render.com) → 点击 **New +** → 选择 **Blueprint**。
+2. 关联本 GitHub 仓库（`Nazmi25689/laundry-shop-system`），Render 会自动识别根目录的 [`render.yaml`](./render.yaml)：
+   - 自动生成 32 位强随机 `APP_HMAC_SECRET`；
+   - 自动开启 `AUTO_SEED_DEMO=true`（每次唤醒自动幂等灌入 5 笔标注虚构演示单，评委打开链接即可测试）；
+   - 健康检查路径 `/api/v1/health`，自带免费 HTTPS 域名（手机浏览器网页语音识别可直接生效）。
+3. 正式长期保存数据（给自家门店真用）时，只需在 Render 环境变量中填入外部托管 PostgreSQL 的 `DATABASE_URL`（如 Neon / Supabase / Render Postgres）并将 `AUTO_SEED_DEMO` 改为 `false` 即可。
+
+### 方式二：Docker / Railway / Zeabur / 自管云服务器
+```bash
+docker build -t laundry-shop-system .
+docker run -d --name laundry-shop -p 3001:3001 \
+  -e NODE_ENV=production \
+  -e APP_HMAC_SECRET="请替换为32位以上强随机密钥" \
+  -e AUTO_SEED_DEMO="true" \
+  -v laundry_data:/app/data \
+  laundry-shop-system
+```
+- **安全与演示提示**：
+  - 公网体验库与自家真实门店数据库务必彻底分开；公网体验库只保留标注“演示”的虚构数据。
+  - 生产环境务必启用 **HTTPS**（登录 Cookie 将自动启用 `Secure` 标志，且手机端语音识别可直接生效）。

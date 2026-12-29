@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+node_modules
+server/node_modules
+web/node_modules
+web/dist
+data
+uploads
+docs/ui_screenshots
+*.log

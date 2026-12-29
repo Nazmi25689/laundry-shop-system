@@ -1,6 +1,7 @@
 import { loadConfig } from './config.js';
 import { createDbClient } from './db/client.js';
 import { runMigrations, seedDefaultStaff } from './db/migrate.js';
+import { seedDemoOrders } from './db/seedDemo.js';
 import { createApp } from './app.js';
 
 async function main() {
@@ -12,6 +13,10 @@ async function main() {
 
   await runMigrations(db);
   await seedDefaultStaff(db, config.defaultTenantId);
+
+  if (String(process.env.AUTO_SEED_DEMO || '').toLowerCase() === 'true') {
+    await seedDemoOrders(db, config);
+  }
 
   const { app } = createApp({ db, config });
   app.listen(config.port, () => {

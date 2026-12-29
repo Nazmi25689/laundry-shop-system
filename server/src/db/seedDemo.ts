@@ -1,8 +1,9 @@
-import { loadConfig } from '../config.js';
-import { createDbClient } from './client.js';
+import { loadConfig, type AppConfig } from '../config.js';
+import { createDbClient, type DbClient } from './client.js';
 import { runMigrations, seedDefaultStaff } from './migrate.js';
 import { computeCreateFingerprint, computePickupCodeMac, generateUuid } from '../utils/crypto.js';
 import { formatStoreDate } from '../utils/time.js';
+import { fileURLToPath } from 'node:url';
 
 function shiftDays(base: Date, days: number): Date {
   return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
@@ -33,20 +34,10 @@ interface DemoSeedSpec {
   }>;
 }
 
-async function seedDemoOrders() {
-  const config = loadConfig();
-  const db = await createDbClient({
-    databaseUrl: config.databaseUrl,
-    pgliteDataDir: config.pgliteDataDir,
-  });
-
-  try {
-    await runMigrations(db);
-    await seedDefaultStaff(db, config.defaultTenantId);
-
-    const tenantId = config.defaultTenantId;
-    const bossId = '22222222-2222-4222-8222-222222222201';
-    const now = new Date();
+export async function seedDemoOrders(db: DbClient, config: AppConfig): Promise<number> {
+  const tenantId = config.defaultTenantId;
+  const bossId = '22222222-2222-4222-8222-222222222201';
+  const now = new Date();
 
     const specs: DemoSeedSpec[] = [
       {
@@ -343,18 +334,34 @@ async function seedDemoOrders() {
       inserted++;
     }
 
-    console.log(`[seed:demo] 完成：本次新增 ${inserted} 笔标注虚构演示订单（已存在自动跳过）。`);
-    console.log('[seed:demo] 快捷演示凭证（均属虚构演示资料）：');
-    console.log('  - 店长账号：boss / boss123456（店员：clerk / clerk123456）');
-    console.log('  - 待取可核销单：DEMO00010003 | 手机尾号 8103 | 取衣码 102488（架号 A-12）');
-    console.log('  - 逾期未取移库单：DEMO00010004 | 手机尾号 8104 | 取衣码 204866（架号 K-05）');
-    console.log('  - 异常挂起往日单：DEMO00010005 | 手机尾号 8105 | 顾客查单显示“请联系门店”');
-  } finally {
-    await db.close();
-  }
+  console.log(`[seed:demo] 完成：本次新增 ${inserted} 笔标注虚构演示订单（已存在自动跳过）。`);
+  console.log('[seed:demo] 快捷演示凭证（均属虚构演示资料）：');
+  console.log('  - 店长账号：boss / boss123456（店员：clerk / clerk123456）');
+  console.log('  - 待取可核销单：DEMO00010003 | 手机尾号 8103 | 取衣码 102488（架号 A-12）');
+  console.log('  - 逾期未取移库单：DEMO00010004 | 手机尾号 8104 | 取衣码 204866（架号 K-05）');
+  console.log('  - 异常挂起往日单：DEMO00010005 | 手机尾号 8105 | 顾客查单显示“请联系门店”');
+  return inserted;
 }
 
-seedDemoOrders().catch((err) => {
-  console.error('[seed:demo] failed:', err);
-  process.exit(1);
-});
+const isCliEntry =
+  process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase();
+
+if (isCliEntry) {
+  (async () => {
+    const config = loadConfig();
+    const db = await createDbClient({
+      databaseUrl: config.databaseUrl,
+      pgliteDataDir: config.pgliteDataDir,
+    });
+    try {
+      await runMigrations(db);
+      await seedDefaultStaff(db, config.defaultTenantId);
+      await seedDemoOrders(db, config);
+    } finally {
+      await db.close();
+    }
+  })().catch((err) => {
+    console.error('[seed:demo] failed:', err);
+    process.exit(1);
+  });
+}
