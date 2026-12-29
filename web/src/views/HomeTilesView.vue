@@ -134,62 +134,63 @@ onUnmounted(() => {
           <div class="tile-sub">拍照自动打水印 · 语音记详情 · AI 备注归类</div>
         </button>
 
-        <!-- Row 1 Middle-Left: 今日订单 / 洗护流转 -->
-        <button type="button" class="tile tile-blue" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
-          <ClipboardList :size="40" :stroke-width="2" />
+        <!-- Row 1 Middle-Left: 今日订单 (Clean White/Slate) -->
+        <button type="button" class="tile tile-neutral" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
+          <div class="tile-icon-circle icon-slate"><ClipboardList :size="28" :stroke-width="2" /></div>
           <div class="tile-title">今日订单 <span class="fkey">F3</span></div>
-          <div class="tile-badge tabular-nums">{{ stats.today }} 单</div>
+          <div class="tile-badge neutral tabular-nums">{{ stats.today }} 单</div>
         </button>
 
-        <!-- Row 1 Middle-Right: 一键取衣 -->
-        <button type="button" class="tile tile-cyan" @click="router.push('/staff/pickup')">
+        <!-- Row 1 Middle-Right: 自取核销 (Solid Emerald Green — 交付取衣主色) -->
+        <button type="button" class="tile tile-emerald" @click="router.push('/staff/pickup')">
           <PackageCheck :size="40" :stroke-width="2" />
           <div class="tile-title">自取核销 <span class="fkey">F2</span></div>
-          <div class="tile-badge tabular-nums">{{ stats.ready }} 单可取</div>
+          <div class="tile-badge solid tabular-nums">{{ stats.ready }} 单可取</div>
         </button>
 
-        <!-- Row 1 Far-Right: 洗好上架 -->
-        <button type="button" class="tile tile-blue" @click="router.push({ path: '/staff/queue', query: { tab: 'ready' } })">
-          <Archive :size="40" :stroke-width="2" />
+        <!-- Row 1 Far-Right: 待取上架 (Soft Emerald Tint — 同属取衣上架组) -->
+        <button type="button" class="tile tile-emerald-soft" @click="router.push({ path: '/staff/queue', query: { tab: 'ready' } })">
+          <div class="tile-icon-circle icon-emerald"><Archive :size="28" :stroke-width="2" /></div>
           <div class="tile-title">待取上架 <span class="fkey">F4</span></div>
-          <div class="tile-badge tabular-nums">货架管理 / 返洗</div>
+          <div class="tile-badge emerald">货架管理 / 返洗</div>
         </button>
 
-        <!-- Row 2 Middle-Left (Cyan Highlight Border like reference): 拍照水印快收 -->
-        <button type="button" class="tile tile-highlight" @click="router.push('/staff/intake')">
-          <Camera :size="40" :stroke-width="2" />
+        <!-- Row 2 Middle-Left: 拍照水印留档 (Soft Blue Tint — 同属收衣录入组) -->
+        <button type="button" class="tile tile-blue-soft" @click="router.push('/staff/intake')">
+          <div class="tile-icon-circle icon-blue"><Camera :size="28" :stroke-width="2" /></div>
           <div class="tile-title">拍照水印留档</div>
-          <div class="tile-badge">左下角自动生成时间/姓名/电话/详情</div>
+          <div class="tile-badge blue">左下角自动打时间/姓名/电话</div>
         </button>
 
-        <!-- Row 2 Middle-Right: 逾期提醒 -->
+        <!-- Row 2 Middle-Right: 逾期提醒 (Warm Orange — 提醒组) -->
         <button
           type="button"
           class="tile"
-          :class="stats.overdue > 0 ? 'tile-amber' : 'tile-blue-soft'"
+          :class="stats.overdue > 0 ? 'tile-orange' : 'tile-orange-soft'"
           @click="router.push({ path: '/staff/queue', query: { tab: 'overdue' } })"
         >
-          <Clock :size="40" :stroke-width="2" />
+          <div v-if="stats.overdue === 0" class="tile-icon-circle icon-orange"><Clock :size="28" :stroke-width="2" /></div>
+          <Clock v-else :size="40" :stroke-width="2" />
           <div class="tile-title">逾期未取 <span class="fkey">F5</span></div>
-          <div class="tile-badge tabular-nums">{{ stats.overdue }} 单逾期</div>
+          <div class="tile-badge tabular-nums" :class="stats.overdue > 0 ? 'solid' : 'orange'">{{ stats.overdue }} 单逾期</div>
         </button>
 
-        <!-- Row 2 Far-Right Split Stack (two half-height tiles like reference) -->
+        <!-- Row 2 Far-Right Split Stack -->
         <div class="tile-stack">
           <button
             type="button"
-            class="tile tile-half"
+            class="tile tile-half tile-orange-soft"
             @click="router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } })"
           >
-            <AlertTriangle :size="24" />
+            <AlertTriangle :size="22" style="color: #D96B0B; flex-shrink: 0;" />
             <div class="tile-half-text">
               <strong>往日 / 异常</strong>
               <span class="tabular-nums">{{ stats.carryOver }} 单待处理</span>
             </div>
           </button>
 
-          <button type="button" class="tile tile-half" :disabled="loading" @click="loadStats">
-            <RefreshCw :size="24" :class="{ spin: loading }" />
+          <button type="button" class="tile tile-half tile-neutral" :disabled="loading" @click="loadStats">
+            <RefreshCw :size="22" :class="{ spin: loading }" style="color: #485E7A; flex-shrink: 0;" />
             <div class="tile-half-text">
               <strong>{{ loading ? '同步中...' : '刷新状态' }}</strong>
               <span>实时同步数量</span>
@@ -197,18 +198,18 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- Bottom-Left Wide Tile (2 cols wide like reference's 设置 F5): 跨日找单 F6 -->
-        <button type="button" class="tile tile-wide" @click="router.push('/staff/search')">
-          <Search :size="30" />
+        <!-- Bottom-Left Wide Tile: 跨日找单 F6 (Clean White/Slate) -->
+        <button type="button" class="tile tile-wide tile-neutral" @click="router.push('/staff/search')">
+          <div class="tile-icon-circle icon-slate"><Search :size="24" /></div>
           <div class="tile-wide-text">
             <strong>跨日期找单 <span class="fkey">F6</span></strong>
             <span>按姓名、手机号、尾号或单号一键查历史订单与水印照片</span>
           </div>
         </button>
 
-        <!-- Bottom-Right Wide Accent Tile: AI 语音备注说明/入口 -->
-        <button type="button" class="tile tile-wide-right" @click="router.push('/staff/intake')">
-          <Sparkles :size="28" />
+        <!-- Bottom-Right Wide Tile: 语音 + AI 备注 (Soft Blue Tint) -->
+        <button type="button" class="tile tile-wide-right tile-blue-soft" @click="router.push('/staff/intake')">
+          <div class="tile-icon-circle icon-blue"><Sparkles :size="24" /></div>
           <div class="tile-wide-text">
             <strong>语音记衣物详情 + AI 备注归类</strong>
             <span>说话就能自动整理污渍与附件，不用在手机上慢慢打字</span>
@@ -228,8 +229,8 @@ onUnmounted(() => {
 <style scoped>
 .launchpad-bg {
   min-height: 100dvh;
-  background: linear-gradient(135deg, #0639C4 0%, #0D58E3 48%, #0432B3 100%);
-  color: #FFFFFF;
+  background: #F6F8FB;
+  color: #132238;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -245,8 +246,13 @@ onUnmounted(() => {
   gap: 18px;
 }
 
-/* Top Bar */
+/* White Base Header */
 .lp-header {
+  background: #FFFFFF;
+  border: 1px solid #E2E9F3;
+  border-radius: 14px;
+  padding: 12px 16px;
+  box-shadow: 0 2px 10px rgba(19, 34, 56, 0.04);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -261,25 +267,25 @@ onUnmounted(() => {
 }
 
 .lp-logo-box {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: #1668E3;
+  color: #FFFFFF;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .lp-brand-name {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
-  letter-spacing: 0.5px;
+  color: #132238;
 }
 
 .lp-brand-sub {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.78);
+  color: #6B7E97;
 }
 
 .lp-search-form {
@@ -287,33 +293,34 @@ onUnmounted(() => {
   flex: 1;
   min-width: 240px;
   max-width: 440px;
-  height: 44px;
+  height: 42px;
 }
 
 .lp-search-input {
   flex: 1;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.36);
+  background: #F6F8FB;
+  border: 1.5px solid #D6E0EE;
   border-right: none;
   border-radius: 8px 0 0 8px;
   padding: 0 14px;
-  color: #FFFFFF;
+  color: #132238;
   font-size: 15px;
 }
 
 .lp-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.72);
+  color: #8496AE;
 }
 
 .lp-search-input:focus {
   outline: none;
-  background: rgba(255, 255, 255, 0.22);
+  background: #FFFFFF;
+  border-color: #1668E3;
 }
 
 .lp-search-btn {
-  padding: 0 22px;
+  padding: 0 20px;
   border-radius: 0 8px 8px 0;
-  background: #FF9400;
+  background: #E87A08;
   color: #FFFFFF;
   font-weight: 800;
   font-size: 15px;
@@ -321,7 +328,7 @@ onUnmounted(() => {
 }
 
 .lp-search-btn:hover {
-  background: #E58300;
+  background: #CF6B04;
 }
 
 .lp-pills {
@@ -332,23 +339,25 @@ onUnmounted(() => {
 }
 
 .lp-pill {
-  background: #1496FF;
-  color: #FFFFFF;
-  padding: 7px 14px;
+  background: #EFF4FA;
+  color: #2C405A;
+  border: 1px solid #DCE5F2;
+  padding: 6px 13px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  box-shadow: 0 2px 8px rgba(0, 20, 80, 0.18);
 }
 
 .lp-pill.warn {
-  background: #FF8800;
+  background: #FFF3E2;
+  color: #C75D05;
+  border-color: #F8D3A8;
 }
 
-/* Metro Grid (Desktop 5-col asymmetric matching screenshot!) */
+/* Metro Grid (White base + 3 controlled functional color families: Blue, Green, Orange) */
 .metro-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -357,35 +366,87 @@ onUnmounted(() => {
 }
 
 .tile {
-  border-radius: 8px;
+  border-radius: 14px;
   padding: 18px;
-  color: #FFFFFF;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 9px;
   text-align: center;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  transition: transform 0.12s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  border: 1.5px solid transparent;
+  box-shadow: 0 2px 8px rgba(19, 34, 56, 0.05);
+  transition: transform 0.12s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
 .tile:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0, 20, 80, 0.28);
+  box-shadow: 0 8px 20px rgba(19, 34, 56, 0.1);
 }
 
 .tile:active {
   transform: scale(0.985);
 }
 
-/* Giant Left 2x2 Hero Tile (收衣 F1) */
+/* Family 1: Cobalt Blue (收衣录入) */
 .tile-hero {
   grid-column: span 2;
   grid-row: span 2;
-  background: linear-gradient(150deg, #1A84FF 0%, #0E60E8 100%);
-  border: 1.5px solid rgba(130, 212, 255, 0.55);
+  background: #1668E3;
+  color: #FFFFFF;
 }
+
+.tile-blue-soft {
+  background: #EEF4FE;
+  border-color: #CFE0FC;
+  color: #132238;
+}
+
+/* Family 2: Emerald Green (取衣与上架) */
+.tile-emerald {
+  background: #0E8A5F;
+  color: #FFFFFF;
+}
+
+.tile-emerald-soft {
+  background: #EAF7F1;
+  border-color: #C2E8D8;
+  color: #132238;
+}
+
+/* Family 3: Warm Orange (逾期与异常提醒) */
+.tile-orange {
+  background: #E87A08;
+  color: #FFFFFF;
+}
+
+.tile-orange-soft {
+  background: #FFF5E8;
+  border-color: #F7D8B2;
+  color: #132238;
+}
+
+/* Neutral White Card (日常列表与找单) */
+.tile-neutral {
+  background: #FFFFFF;
+  border-color: #DCE5F2;
+  color: #132238;
+}
+
+.tile-icon-circle {
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.icon-blue { background: #DCEAFE; color: #1668E3; }
+.icon-emerald { background: #D1F0E2; color: #0E8A5F; }
+.icon-orange { background: #FDE5C6; color: #D96B0B; }
+.icon-slate { background: #EEF3F9; color: #364B66; }
 
 .tile-hero-icon {
   position: relative;
@@ -402,7 +463,7 @@ onUnmounted(() => {
   height: 28px;
   border-radius: 999px;
   background: #FFFFFF;
-  color: #0E60E8;
+  color: #1668E3;
   font-size: 22px;
   font-weight: 900;
   line-height: 26px;
@@ -415,30 +476,7 @@ onUnmounted(() => {
 
 .tile-sub {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.88);
-}
-
-.tile-blue {
-  background: rgba(66, 128, 240, 0.45);
-}
-
-.tile-blue-soft {
-  background: rgba(74, 134, 244, 0.42);
-}
-
-.tile-cyan {
-  background: linear-gradient(145deg, #167EF5 0%, #0F65D8 100%);
-}
-
-.tile-highlight {
-  background: rgba(34, 118, 246, 0.62);
-  border: 2px solid #53D8FF;
-  box-shadow: 0 0 18px rgba(83, 216, 255, 0.25);
-}
-
-.tile-amber {
-  background: linear-gradient(145deg, #F0820A 0%, #CC5F06 100%);
-  border-color: rgba(255, 224, 178, 0.55);
+  color: rgba(255, 255, 255, 0.9);
 }
 
 .tile-title {
@@ -447,21 +485,44 @@ onUnmounted(() => {
 }
 
 .tile-badge {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.88);
-  background: rgba(0, 18, 64, 0.22);
+  font-size: 12px;
+  font-weight: 700;
   padding: 2px 10px;
   border-radius: 999px;
+}
+
+.tile-badge.solid {
+  background: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+.tile-badge.neutral {
+  background: #EEF3F9;
+  color: #485E7A;
+}
+
+.tile-badge.blue {
+  background: #DCEAFE;
+  color: #0E50B8;
+}
+
+.tile-badge.emerald {
+  background: #D1F0E2;
+  color: #0A6E4B;
+}
+
+.tile-badge.orange {
+  background: #FDE5C6;
+  color: #B85504;
 }
 
 .fkey {
   font-size: 13px;
   font-weight: 700;
-  opacity: 0.82;
+  opacity: 0.65;
   margin-left: 2px;
 }
 
-/* Stacked right-side half tiles */
 .tile-stack {
   display: grid;
   grid-template-rows: 1fr 1fr;
@@ -473,7 +534,6 @@ onUnmounted(() => {
   justify-content: flex-start;
   padding: 12px 14px;
   text-align: left;
-  background: rgba(88, 122, 232, 0.48);
 }
 
 .tile-half-text {
@@ -485,10 +545,9 @@ onUnmounted(() => {
 
 .tile-half-text span {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.82);
+  color: #6B7E97;
 }
 
-/* Bottom Wide Tiles */
 .tile-wide {
   grid-column: span 2;
   min-height: 82px;
@@ -496,8 +555,7 @@ onUnmounted(() => {
   justify-content: flex-start;
   gap: 14px;
   text-align: left;
-  padding: 16px 22px;
-  background: rgba(94, 108, 228, 0.54);
+  padding: 16px 20px;
 }
 
 .tile-wide-right {
@@ -507,8 +565,7 @@ onUnmounted(() => {
   justify-content: flex-start;
   gap: 14px;
   text-align: left;
-  padding: 16px 22px;
-  background: rgba(30, 114, 240, 0.52);
+  padding: 16px 20px;
 }
 
 .tile-wide-text {
@@ -518,12 +575,12 @@ onUnmounted(() => {
 }
 
 .tile-wide-text strong {
-  font-size: 17px;
+  font-size: 16px;
 }
 
 .tile-wide-text span {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.86);
+  color: #5B6F88;
 }
 
 .lp-footer {
@@ -533,9 +590,9 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  border-top: 1px solid #E2E9F3;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.78);
+  color: #7286A0;
 }
 
 .spin {
@@ -547,11 +604,10 @@ onUnmounted(() => {
   to { transform: rotate(360deg); }
 }
 
-/* Mobile & Tablet Responsive Adaptation */
 @media (max-width: 860px) {
   .launchpad-bg {
     justify-content: flex-start;
-    padding: 14px 12px 24px;
+    padding: 12px 12px 24px;
   }
 
   .lp-search-form {
@@ -562,14 +618,14 @@ onUnmounted(() => {
 
   .metro-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: minmax(118px, auto);
+    grid-auto-rows: minmax(120px, auto);
     gap: 10px;
   }
 
   .tile-hero {
     grid-column: span 2;
     grid-row: span 1;
-    min-height: 158px;
+    min-height: 152px;
   }
 
   .tile-stack {

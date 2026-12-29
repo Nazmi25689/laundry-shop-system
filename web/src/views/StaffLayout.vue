@@ -125,9 +125,10 @@ const router = useRouter();
   position: sticky;
   top: 0;
   z-index: 25;
-  background: linear-gradient(90deg, #073DCA 0%, #0F5CE3 100%);
-  color: #FFFFFF;
-  box-shadow: 0 2px 10px rgba(7, 45, 138, 0.22);
+  background: #FFFFFF;
+  color: #132238;
+  border-bottom: 1px solid #DCE5F2;
+  box-shadow: 0 2px 8px rgba(19, 34, 56, 0.04);
 }
 
 .top-bar-inner {
@@ -146,19 +147,21 @@ const router = useRouter();
   gap: 6px;
   padding: 7px 12px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.16);
-  color: #FFFFFF;
+  background: #EFF4FA;
+  border: 1px solid #D8E2EE;
+  color: #132238;
   font-size: 14px;
   font-weight: 700;
 }
 
 .home-back-btn:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: #E2ECF8;
 }
 
 .top-brand-title {
   font-size: 17px;
   font-weight: 800;
+  color: #132238;
 }
 
 .desktop-nav {
@@ -173,17 +176,18 @@ const router = useRouter();
   gap: 6px;
   padding: 8px 14px;
   border-radius: 8px;
-  color: rgba(255, 255, 255, 0.88);
+  color: #485E7A;
   font-size: 15px;
   font-weight: 700;
 }
 
 .desk-tab:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: #EFF4FA;
+  color: #132238;
 }
 
 .desk-tab.active {
-  background: #FF9400;
+  background: #1668E3;
   color: #FFFFFF;
 }
 
