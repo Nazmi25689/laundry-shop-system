@@ -97,7 +97,7 @@ async function confirmDirectPickup() {
         <input
           v-model="keyword"
           class="input"
-          placeholder="输姓名、手机号、尾号或货架号（如 A-12）快速筛选"
+          placeholder="搜姓名 / 尾号 / 架号筛选"
         />
         <button v-if="keyword" type="button" class="btn btn-outline" @click="keyword = ''">
           清空

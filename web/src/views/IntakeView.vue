@@ -377,7 +377,7 @@ function copyText(val: string) {
           v-model="phone"
           class="input tabular-nums"
           type="tel"
-          placeholder="输入完整手机号，如 13800138001"
+          placeholder="输入顾客手机号"
           @blur="lookupCustomerByPhone"
         />
         <button type="button" class="btn btn-soft" style="flex-shrink: 0;" @click="lookupCustomerByPhone">
@@ -508,7 +508,7 @@ function copyText(val: string) {
           </div>
           <div>
             <label class="field-label">店内号牌（选填）</label>
-            <input v-model="item.tag_no" class="input" placeholder="沿用现有水洗标号" />
+            <input v-model="item.tag_no" class="input" placeholder="选填水洗标号" />
           </div>
         </div>
 
@@ -527,7 +527,7 @@ function copyText(val: string) {
     <!-- Step 4: 4A AI Note-Tags Helper -->
     <section v-if="items.length > 0" class="card">
       <h2 class="section-title">
-        <span class="row-gap"><Sparkles :size="18" style="color: var(--brand-blue);" /> 4. AI 按件备注归类助手（草稿需确认）</span>
+        <span class="row-gap"><Sparkles :size="18" style="color: var(--brand-blue);" /> 4. AI 备注归类（需确认）</span>
       </h2>
       <div class="muted" style="margin-bottom: 8px;">
         一次性打字或语音说出多件衣服的污渍和附件，AI 自动拆分成每件的建议草稿，点采纳才会写入。

@@ -4,14 +4,12 @@ import { useRouter } from 'vue-router';
 import {
   AlertTriangle,
   Archive,
-  Camera,
   ClipboardList,
   Clock,
   PackageCheck,
   RefreshCw,
   Search,
   Shirt,
-  Sparkles,
 } from 'lucide-vue-next';
 import { api } from '../api/client';
 
@@ -88,11 +86,11 @@ onUnmounted(() => {
 <template>
   <div class="launchpad-bg">
     <div class="launchpad-container">
-      <!-- Top Bar (Logo + Search with Orange Confirm Button + Live Status Pills) -->
+      <!-- Clean White Top Bar: Logo + Search + Top-Right Refresh -->
       <header class="lp-header">
         <div class="lp-brand">
           <div class="lp-logo-box">
-            <Shirt :size="30" :stroke-width="2.2" />
+            <Shirt :size="26" :stroke-width="2.2" />
           </div>
           <div>
             <div class="lp-brand-name">洁净小铺</div>
@@ -104,27 +102,25 @@ onUnmounted(() => {
           <input
             v-model="searchInput"
             class="lp-search-input"
-            placeholder="输入顾客姓名 / 手机号 / 尾号 / 单号"
+            placeholder="搜姓名 / 手机号 / 单号"
           />
           <button type="submit" class="lp-search-btn">确定</button>
         </form>
 
-        <div class="lp-pills">
-          <button type="button" class="lp-pill" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
-            今日收衣 <strong class="tabular-nums">{{ stats.today }}</strong>
-          </button>
-          <button type="button" class="lp-pill" @click="router.push('/staff/pickup')">
-            待取衣 <strong class="tabular-nums">{{ stats.ready }}</strong>
-          </button>
-          <button type="button" class="lp-pill" :class="{ warn: stats.overdue > 0 }" @click="router.push({ path: '/staff/queue', query: { tab: 'overdue' } })">
-            逾期 <strong class="tabular-nums">{{ stats.overdue }}</strong>
-          </button>
-        </div>
+        <button
+          type="button"
+          class="lp-refresh-btn"
+          :disabled="loading"
+          @click="loadStats"
+        >
+          <RefreshCw :size="16" :class="{ spin: loading }" />
+          <span>{{ loading ? '刷新中' : '刷新状态' }}</span>
+        </button>
       </header>
 
-      <!-- Metro Big-Tile Asymmetric Grid (matching reference layout) -->
+      <!-- Zero-Duplicate 4-Col Metro Grid (White base + Blue / Green / Orange) -->
       <main class="metro-grid">
-        <!-- Left Big Hero 2x2 Tile: 收衣 F1 -->
+        <!-- Left 2x2 Hero Tile: 收衣 F1 (Cobalt Blue) -->
         <button type="button" class="tile tile-hero" @click="router.push('/staff/intake')">
           <div class="tile-hero-icon">
             <Shirt :size="68" :stroke-width="1.9" />
@@ -134,35 +130,28 @@ onUnmounted(() => {
           <div class="tile-sub">拍照自动打水印 · 语音记详情 · AI 备注归类</div>
         </button>
 
-        <!-- Row 1 Middle-Left: 今日订单 (Clean White/Slate) -->
-        <button type="button" class="tile tile-neutral" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
-          <div class="tile-icon-circle icon-slate"><ClipboardList :size="28" :stroke-width="2" /></div>
-          <div class="tile-title">今日订单 <span class="fkey">F3</span></div>
-          <div class="tile-badge neutral tabular-nums">{{ stats.today }} 单</div>
-        </button>
-
-        <!-- Row 1 Middle-Right: 自取核销 (Solid Emerald Green — 交付取衣主色) -->
+        <!-- Row 1 Right-1: 自取核销 F2 (Solid Emerald Green) -->
         <button type="button" class="tile tile-emerald" @click="router.push('/staff/pickup')">
           <PackageCheck :size="40" :stroke-width="2" />
           <div class="tile-title">自取核销 <span class="fkey">F2</span></div>
           <div class="tile-badge solid tabular-nums">{{ stats.ready }} 单可取</div>
         </button>
 
-        <!-- Row 1 Far-Right: 待取上架 (Soft Emerald Tint — 同属取衣上架组) -->
+        <!-- Row 1 Right-2: 今日订单 F3 (Clean White/Slate) -->
+        <button type="button" class="tile tile-neutral" @click="router.push({ path: '/staff/queue', query: { tab: 'today' } })">
+          <div class="tile-icon-circle icon-slate"><ClipboardList :size="28" :stroke-width="2" /></div>
+          <div class="tile-title">今日订单 <span class="fkey">F3</span></div>
+          <div class="tile-badge neutral tabular-nums">{{ stats.today }} 单</div>
+        </button>
+
+        <!-- Row 2 Right-1: 待取上架 F4 (Soft Emerald) -->
         <button type="button" class="tile tile-emerald-soft" @click="router.push({ path: '/staff/queue', query: { tab: 'ready' } })">
           <div class="tile-icon-circle icon-emerald"><Archive :size="28" :stroke-width="2" /></div>
           <div class="tile-title">待取上架 <span class="fkey">F4</span></div>
           <div class="tile-badge emerald">货架管理 / 返洗</div>
         </button>
 
-        <!-- Row 2 Middle-Left: 拍照水印留档 (Soft Blue Tint — 同属收衣录入组) -->
-        <button type="button" class="tile tile-blue-soft" @click="router.push('/staff/intake')">
-          <div class="tile-icon-circle icon-blue"><Camera :size="28" :stroke-width="2" /></div>
-          <div class="tile-title">拍照水印留档</div>
-          <div class="tile-badge blue">左下角自动打时间/姓名/电话</div>
-        </button>
-
-        <!-- Row 2 Middle-Right: 逾期提醒 (Warm Orange — 提醒组) -->
+        <!-- Row 2 Right-2: 逾期未取 F5 (Warm Orange / Soft Orange) -->
         <button
           type="button"
           class="tile"
@@ -175,52 +164,32 @@ onUnmounted(() => {
           <div class="tile-badge tabular-nums" :class="stats.overdue > 0 ? 'solid' : 'orange'">{{ stats.overdue }} 单逾期</div>
         </button>
 
-        <!-- Row 2 Far-Right Split Stack -->
-        <div class="tile-stack">
-          <button
-            type="button"
-            class="tile tile-half tile-orange-soft"
-            @click="router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } })"
-          >
-            <AlertTriangle :size="22" style="color: #D96B0B; flex-shrink: 0;" />
-            <div class="tile-half-text">
-              <strong>往日 / 异常</strong>
-              <span class="tabular-nums">{{ stats.carryOver }} 单待处理</span>
-            </div>
-          </button>
-
-          <button type="button" class="tile tile-half tile-neutral" :disabled="loading" @click="loadStats">
-            <RefreshCw :size="22" :class="{ spin: loading }" style="color: #485E7A; flex-shrink: 0;" />
-            <div class="tile-half-text">
-              <strong>{{ loading ? '同步中...' : '刷新状态' }}</strong>
-              <span>实时同步数量</span>
-            </div>
-          </button>
-        </div>
-
-        <!-- Bottom-Left Wide Tile: 跨日找单 F6 (Clean White/Slate) -->
+        <!-- Bottom Row Left: 跨日期找单 F6 (Clean White) -->
         <button type="button" class="tile tile-wide tile-neutral" @click="router.push('/staff/search')">
           <div class="tile-icon-circle icon-slate"><Search :size="24" /></div>
           <div class="tile-wide-text">
             <strong>跨日期找单 <span class="fkey">F6</span></strong>
-            <span>按姓名、手机号、尾号或单号一键查历史订单与水印照片</span>
+            <span>按姓名、手机号、尾号或单号查历史订单与水印照</span>
           </div>
         </button>
 
-        <!-- Bottom-Right Wide Tile: 语音 + AI 备注 (Soft Blue Tint) -->
-        <button type="button" class="tile tile-wide-right tile-blue-soft" @click="router.push('/staff/intake')">
-          <div class="tile-icon-circle icon-blue"><Sparkles :size="24" /></div>
+        <!-- Bottom Row Right: 往日 / 异常 (Soft Orange) -->
+        <button
+          type="button"
+          class="tile tile-wide tile-orange-soft"
+          @click="router.push({ path: '/staff/queue', query: { tab: 'today', carry: '1' } })"
+        >
+          <div class="tile-icon-circle icon-orange"><AlertTriangle :size="24" /></div>
           <div class="tile-wide-text">
-            <strong>语音记衣物详情 + AI 备注归类</strong>
-            <span>说话就能自动整理污渍与附件，不用在手机上慢慢打字</span>
+            <strong>往日未完成 / 异常</strong>
+            <span class="tabular-nums">{{ stats.carryOver }} 单待处理 · 查看往日洗护与异常挂起</span>
           </div>
         </button>
       </main>
 
-      <!-- Clean Footer Strip (matching reference bottom bar) -->
       <footer class="lp-footer">
         <span>店名：洁净小铺（自家干洗店）</span>
-        <span>电脑 / 手机自适应大磁贴模式 · 无需登录即开即用</span>
+        <span>电脑 / 手机自适应 · 免登录即开即用</span>
       </footer>
     </div>
   </div>
@@ -239,11 +208,11 @@ onUnmounted(() => {
 
 .launchpad-container {
   width: 100%;
-  max-width: 1120px;
+  max-width: 1040px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 /* White Base Header */
@@ -267,8 +236,8 @@ onUnmounted(() => {
 }
 
 .lp-logo-box {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 11px;
   background: #1668E3;
   color: #FFFFFF;
@@ -291,7 +260,7 @@ onUnmounted(() => {
 .lp-search-form {
   display: flex;
   flex: 1;
-  min-width: 240px;
+  min-width: 220px;
   max-width: 440px;
   height: 42px;
 }
@@ -331,38 +300,31 @@ onUnmounted(() => {
   background: #CF6B04;
 }
 
-.lp-pills {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.lp-pill {
-  background: #EFF4FA;
-  color: #2C405A;
-  border: 1px solid #DCE5F2;
-  padding: 6px 13px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
+.lp-refresh-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #F1F5FA;
+  border: 1px solid #DCE5F2;
+  color: #2C405A;
+  font-size: 14px;
+  font-weight: 700;
+  transition: background-color 0.15s ease;
 }
 
-.lp-pill.warn {
-  background: #FFF3E2;
-  color: #C75D05;
-  border-color: #F8D3A8;
+.lp-refresh-btn:hover:not(:disabled) {
+  background: #E4ECF7;
 }
 
-/* Metro Grid (White base + 3 controlled functional color families: Blue, Green, Orange) */
+/* 4-Col Balanced Metro Grid */
 .metro-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  grid-auto-rows: minmax(146px, auto);
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(154px, auto);
+  gap: 14px;
 }
 
 .tile {
@@ -372,11 +334,11 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 10px;
   text-align: center;
   border: 1.5px solid transparent;
   box-shadow: 0 2px 8px rgba(19, 34, 56, 0.05);
-  transition: transform 0.12s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  transition: transform 0.12s ease, box-shadow 0.15s ease;
 }
 
 .tile:hover {
@@ -388,7 +350,7 @@ onUnmounted(() => {
   transform: scale(0.985);
 }
 
-/* Family 1: Cobalt Blue (收衣录入) */
+/* Color 1: Cobalt Blue (收衣主入口) */
 .tile-hero {
   grid-column: span 2;
   grid-row: span 2;
@@ -396,13 +358,7 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
-.tile-blue-soft {
-  background: #EEF4FE;
-  border-color: #CFE0FC;
-  color: #132238;
-}
-
-/* Family 2: Emerald Green (取衣与上架) */
+/* Color 2: Emerald Green (取衣与上架) */
 .tile-emerald {
   background: #0E8A5F;
   color: #FFFFFF;
@@ -414,7 +370,7 @@ onUnmounted(() => {
   color: #132238;
 }
 
-/* Family 3: Warm Orange (逾期与异常提醒) */
+/* Color 3: Warm Orange (逾期与异常提醒) */
 .tile-orange {
   background: #E87A08;
   color: #FFFFFF;
@@ -443,7 +399,6 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.icon-blue { background: #DCEAFE; color: #1668E3; }
 .icon-emerald { background: #D1F0E2; color: #0E8A5F; }
 .icon-orange { background: #FDE5C6; color: #D96B0B; }
 .icon-slate { background: #EEF3F9; color: #364B66; }
@@ -470,24 +425,24 @@ onUnmounted(() => {
 }
 
 .tile-title-lg {
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 800;
 }
 
 .tile-sub {
-  font-size: 13px;
+  font-size: 14px;
   color: rgba(255, 255, 255, 0.9);
 }
 
 .tile-title {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 800;
 }
 
 .tile-badge {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
-  padding: 2px 10px;
+  padding: 2px 11px;
   border-radius: 999px;
 }
 
@@ -499,11 +454,6 @@ onUnmounted(() => {
 .tile-badge.neutral {
   background: #EEF3F9;
   color: #485E7A;
-}
-
-.tile-badge.blue {
-  background: #DCEAFE;
-  color: #0E50B8;
 }
 
 .tile-badge.emerald {
@@ -523,49 +473,14 @@ onUnmounted(() => {
   margin-left: 2px;
 }
 
-.tile-stack {
-  display: grid;
-  grid-template-rows: 1fr 1fr;
-  gap: 10px;
-}
-
-.tile-half {
-  flex-direction: row;
-  justify-content: flex-start;
-  padding: 12px 14px;
-  text-align: left;
-}
-
-.tile-half-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 15px;
-}
-
-.tile-half-text span {
-  font-size: 12px;
-  color: #6B7E97;
-}
-
 .tile-wide {
   grid-column: span 2;
-  min-height: 82px;
+  min-height: 92px;
   flex-direction: row;
   justify-content: flex-start;
   gap: 14px;
   text-align: left;
-  padding: 16px 20px;
-}
-
-.tile-wide-right {
-  grid-column: span 3;
-  min-height: 82px;
-  flex-direction: row;
-  justify-content: flex-start;
-  gap: 14px;
-  text-align: left;
-  padding: 16px 20px;
+  padding: 16px 22px;
 }
 
 .tile-wide-text {
@@ -575,7 +490,7 @@ onUnmounted(() => {
 }
 
 .tile-wide-text strong {
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .tile-wide-text span {
@@ -604,7 +519,7 @@ onUnmounted(() => {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 820px) {
   .launchpad-bg {
     justify-content: flex-start;
     padding: 12px 12px 24px;
@@ -618,25 +533,20 @@ onUnmounted(() => {
 
   .metro-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: minmax(120px, auto);
+    grid-auto-rows: minmax(124px, auto);
     gap: 10px;
   }
 
   .tile-hero {
     grid-column: span 2;
     grid-row: span 1;
-    min-height: 152px;
+    min-height: 154px;
   }
 
-  .tile-stack {
+  .tile-wide {
     grid-column: span 2;
-    grid-template-rows: none;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .tile-wide,
-  .tile-wide-right {
-    grid-column: span 2;
+    min-height: 78px;
+    padding: 14px 16px;
   }
 
   .fkey {
