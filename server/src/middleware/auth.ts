@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import type { AppConfig } from '../config.js';
 import type { DbClient } from '../db/client.js';
 import type { SessionData, StaffRole, StaffUserRow } from '../types.js';
 import { Errors } from '../errors.js';
@@ -42,15 +43,38 @@ export interface AuthedRequest extends Request {
   };
 }
 
-export function createAuthMiddleware(db: DbClient, sessionStore: SessionStore) {
+export function createAuthMiddleware(db: DbClient, sessionStore: SessionStore, config: AppConfig) {
   return async function requireStaff(req: AuthedRequest, _res: Response, next: NextFunction) {
     try {
       const sid = req.cookies?.[SESSION_COOKIE_NAME];
-      if (!sid || typeof sid !== 'string') {
-        throw Errors.unauthenticated();
+      const session = typeof sid === 'string' && sid ? sessionStore.get(sid) : undefined;
+
+      // Single-owner mode (self-run family shop): seamlessly act as default shop owner without login gate
+      if (!session && config.singleOwnerMode) {
+        const ownerRes = await db.query<StaffUserRow>(
+          `SELECT tenant_id, id, username, display_name, role, is_active
+           FROM staff_users
+           WHERE tenant_id = $1 AND role = 'MANAGER' AND is_active = TRUE
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [config.defaultTenantId],
+        );
+        const owner = ownerRes.rows[0];
+        if (!owner) {
+          throw Errors.unauthenticated('默认店主账号未初始化');
+        }
+        req.staff = {
+          tenantId: owner.tenant_id,
+          staffId: owner.id,
+          username: owner.username,
+          displayName: owner.display_name,
+          role: owner.role,
+          sessionId: 'single-owner',
+        };
+        return next();
       }
-      const session = sessionStore.get(sid);
-      if (!session) {
+
+      if (!sid || typeof sid !== 'string' || !session) {
         throw Errors.unauthenticated();
       }
 

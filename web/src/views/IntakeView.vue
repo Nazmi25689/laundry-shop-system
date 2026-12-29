@@ -635,47 +635,36 @@ function copyText(val: string) {
       </div>
     </div>
 
-    <!-- Created Receipt Modal -->
+    <!-- Created Receipt Modal (Simplified: no 6-digit pickup code clutter) -->
     <div v-if="createdReceipt" class="modal-backdrop">
       <div class="modal-panel">
         <div style="text-align: center; padding: 8px 0 12px;">
           <CheckCircle2 :size="48" style="color: var(--accent-emerald);" />
           <h2 style="margin: 8px 0 4px;">收衣开单成功！</h2>
-          <p class="muted" style="margin: 0;">请当面把下方订单号与取衣码告知顾客</p>
+          <p class="muted" style="margin: 0;">订单已进入「今日收衣」队列，洗好后直接在待取列表一键确认取走即可</p>
         </div>
 
-        <div class="card" style="border-color: var(--brand-blue); text-align: center;">
-          <div class="muted">取衣码（仅本次显示，关闭后不可再查明文）</div>
-          <div class="tabular-nums" style="font-size: 38px; font-weight: 800; letter-spacing: 6px; color: var(--brand-blue); margin: 6px 0;">
-            {{ createdReceipt.pickup_code }}
+        <div class="card" style="border-color: var(--brand-blue);">
+          <div class="row-between">
+            <span class="muted">取衣人</span>
+            <strong style="font-size: 18px;">{{ createdReceipt.customer_name }}</strong>
           </div>
-          <div class="row-between" style="padding-top: 10px; border-top: 1px solid var(--border-line);">
+          <div class="row-between" style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-line);">
             <span class="muted">订单号</span>
             <strong class="tabular-nums">{{ createdReceipt.order_no }}</strong>
           </div>
-          <div class="row-between" style="margin-top: 6px;">
-            <span class="muted">顾客 / 件数 / 应收</span>
-            <strong>{{ createdReceipt.customer_name }} · {{ createdReceipt.item_count }}件 · ¥{{ formatFenToYuan(createdReceipt.amount_fen) }}</strong>
+          <div class="row-between" style="margin-top: 8px;">
+            <span class="muted">件数 / 整单应收</span>
+            <strong class="tabular-nums">{{ createdReceipt.item_count }} 件 · ¥{{ formatFenToYuan(createdReceipt.amount_fen) }}</strong>
           </div>
           <div v-if="createdReceipt.uploaded_photo_count > 0" class="banner banner-emerald" style="margin-top: 10px;">
-            已安全归档 {{ createdReceipt.uploaded_photo_count }} 张带左下角水印的存证照片（仅店员端可见）
+            已保存 {{ createdReceipt.uploaded_photo_count }} 张带左下角水印的存证照片
           </div>
         </div>
 
-        <div class="row-gap" style="margin-top: 12px;">
-          <button
-            type="button"
-            class="btn btn-soft"
-            style="flex: 1;"
-            @click="copyText(`订单号：${createdReceipt.order_no}，取衣码：${createdReceipt.pickup_code}`)"
-          >
-            <Copy :size="16" /> 复制单号与取衣码
-          </button>
-        </div>
-
-        <div class="row-gap" style="margin-top: 10px;">
+        <div class="row-gap" style="margin-top: 14px;">
           <button type="button" class="btn btn-outline" style="flex: 1;" @click="router.push('/staff/queue')">
-            查看队列
+            查看今日队列
           </button>
           <button type="button" class="btn btn-primary" style="flex: 1;" @click="resetForNextOrder">
             继续收下一单
@@ -691,6 +680,12 @@ function copyText(val: string) {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
+}
+
+@media (min-width: 820px) {
+  .garment-grid {
+    grid-template-columns: repeat(6, 1fr);
+  }
 }
 
 .garment-tile {
@@ -771,20 +766,26 @@ function copyText(val: string) {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 66px;
+  bottom: 64px;
   z-index: 30;
   display: flex;
   justify-content: center;
   pointer-events: none;
 }
 
+@media (min-width: 820px) {
+  .intake-sticky-bar {
+    bottom: 0;
+  }
+}
+
 .intake-sticky-inner {
   pointer-events: auto;
   width: 100%;
-  max-width: 520px;
+  max-width: 1080px;
   background: #FFFFFF;
   border-top: 1px solid var(--border-line);
-  padding: 10px 14px;
+  padding: 12px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;

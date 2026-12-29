@@ -251,7 +251,7 @@ export const api = {
       orders: OrderSummary[];
     }>(`/api/v1/staff/orders?${qs.toString()}`);
   },
-  searchOrders(body: { phone?: string; order_no?: string }) {
+  searchOrders(body: { keyword?: string; phone?: string; order_no?: string }) {
     return apiFetch<{
       customer_profile: { name: string; phone: string } | null;
       total: number;
@@ -321,6 +321,22 @@ export const api = {
       picked_up_count: number;
       picked_up_at: string;
     }>(`/api/v1/staff/orders/${orderId}/pickup`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmPickupDirect(
+    orderId: string,
+    payload: { version: number; item_ids: string[] },
+  ) {
+    return apiFetch<{
+      id: string;
+      order_no: string;
+      status: string;
+      version: number;
+      picked_up_count: number;
+      picked_up_at: string;
+    }>(`/api/v1/staff/orders/${orderId}/pickup-direct`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

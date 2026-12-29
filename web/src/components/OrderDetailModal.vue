@@ -4,8 +4,6 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
-  Copy,
-  KeyRound,
   MapPin,
   RotateCcw,
   Trash2,
@@ -13,7 +11,6 @@ import {
 } from 'lucide-vue-next';
 import { api, ApiClientError, type OrderDetail, type OrderItemDetail, type OrderPhotoMeta } from '../api/client';
 import { formatFenToYuan, formatShanghaiDateTime } from '../utils/money';
-import { authState } from '../stores/auth';
 import StatusPill from './StatusPill.vue';
 import WatermarkCameraBox, { type PendingWatermarkPhoto } from './WatermarkCameraBox.vue';
 
@@ -24,7 +21,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'updated'): void;
-  (e: 'go-pickup', orderNo: string): void;
 }>();
 
 const detail = ref<OrderDetail | null>(null);
@@ -33,7 +29,6 @@ const busy = ref(false);
 const errorMsg = ref('');
 const infoMsg = ref('');
 
-// Sub-action dialog state
 const activeItemAction = ref<{
   kind: 'MARK_READY' | 'MOVE_RACK' | 'REWASH' | 'REPORT_ISSUE' | 'RESOLVE_ISSUE' | 'ADD_PHOTO';
   item: OrderItemDetail;
@@ -45,12 +40,6 @@ const resolveAction = ref<'RESUME' | 'CLOSE_EXCEPTION'>('RESUME');
 const resolutionKind = ref('线下协商已处理');
 const pendingPhotos = ref<PendingWatermarkPhoto[]>([]);
 
-// Reissue pickup code state
-const reissueModal = ref(false);
-const reissueReason = ref('');
-const newlyIssuedCode = ref('');
-
-// Fullscreen server photo viewer
 const viewingPhoto = ref<OrderPhotoMeta | null>(null);
 
 async function load() {
@@ -90,6 +79,27 @@ async function quickStartWash(itemIds: string[]) {
   }
 }
 
+async function confirmDirectPickup() {
+  if (!detail.value) return;
+  const deliverable = detail.value.items.filter((i) => i.status !== 'EXCEPTION_CLOSED');
+  if (!window.confirm(`确认交付 ${detail.value.customer_name} 的 ${deliverable.length} 件衣物吗？`)) return;
+  busy.value = true;
+  errorMsg.value = '';
+  try {
+    await api.confirmPickupDirect(detail.value.id, {
+      version: detail.value.version,
+      item_ids: deliverable.map((i) => i.id),
+    });
+    infoMsg.value = `已确认取走 ${deliverable.length} 件`;
+    await load();
+    emit('updated');
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '确认取衣失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
 function openItemAction(
   kind: 'MARK_READY' | 'MOVE_RACK' | 'REWASH' | 'REPORT_ISSUE' | 'RESOLVE_ISSUE' | 'ADD_PHOTO',
   item: OrderItemDetail,
@@ -122,7 +132,7 @@ async function submitItemAction() {
         version: detail.value.version,
         rack_no: rackInput.value.trim(),
       });
-      infoMsg.value = `第 ${item.item_no} 件已移库至 ${rackInput.value.trim()}（仍可随时取走）`;
+      infoMsg.value = `第 ${item.item_no} 件已移库至 ${rackInput.value.trim()}`;
     } else if (kind === 'REWASH') {
       await api.transitionItems(detail.value.id, {
         action: 'REWASH',
@@ -138,7 +148,7 @@ async function submitItemAction() {
         reason: reasonInput.value.trim(),
         version: detail.value.version,
       });
-      infoMsg.value = `第 ${item.item_no} 件已报异常，整单暂停核销`;
+      infoMsg.value = `第 ${item.item_no} 件已标记异常挂起`;
     } else if (kind === 'RESOLVE_ISSUE') {
       await api.resolveIssue(detail.value.id, {
         item_id: item.id,
@@ -191,32 +201,6 @@ async function deleteServerPhoto(item: OrderItemDetail, photo: OrderPhotoMeta) {
   }
 }
 
-async function submitReissue() {
-  if (!detail.value) return;
-  busy.value = true;
-  errorMsg.value = '';
-  try {
-    const res = await api.reissuePickupCode(detail.value.id, {
-      reason: reissueReason.value.trim(),
-      version: detail.value.version,
-    });
-    newlyIssuedCode.value = res.pickup_code;
-    reissueModal.value = false;
-    reissueReason.value = '';
-    await load();
-    emit('updated');
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '重发取衣码失败';
-  } finally {
-    busy.value = false;
-  }
-}
-
-function copyText(val: string) {
-  navigator.clipboard?.writeText(val);
-  infoMsg.value = `已复制：${val}`;
-}
-
 const ACTION_LABELS: Record<string, string> = {
   RECEIVE: '收衣登记',
   START_WASH: '开始洗涤',
@@ -224,10 +208,9 @@ const ACTION_LABELS: Record<string, string> = {
   REWASH: '交付前返洗',
   MOVE_RACK: '移库换架',
   REPORT_ISSUE: '报异常挂起',
-  RESUME: '店长解除异常',
-  CLOSE_EXCEPTION: '店长异常结案',
+  RESUME: '解除异常',
+  CLOSE_EXCEPTION: '异常结案',
   PICKUP: '取衣核销',
-  REISSUE_CODE: '店长重发取衣码',
 };
 </script>
 
@@ -253,26 +236,13 @@ const ACTION_LABELS: Record<string, string> = {
         {{ infoMsg }}
       </div>
 
-      <div v-if="newlyIssuedCode" class="card" style="border-color: var(--brand-blue); margin-bottom: 12px;">
-        <div style="font-weight: 700; color: var(--brand-blue);">新取衣码（仅本次显示，旧码已立即作废）</div>
-        <div class="row-between" style="margin-top: 8px;">
-          <span class="tabular-nums" style="font-size: 30px; font-weight: 800; letter-spacing: 4px;">
-            {{ newlyIssuedCode }}
-          </span>
-          <button type="button" class="btn btn-soft btn-sm" @click="copyText(newlyIssuedCode)">
-            <Copy :size="15" /> 复制
-          </button>
-        </div>
-      </div>
-
       <div v-if="loading" class="card">加载中...</div>
 
       <template v-else-if="detail">
-        <!-- Summary Header -->
         <div class="card">
           <div class="row-between">
             <div>
-              <div style="font-size: 18px; font-weight: 700;">{{ detail.customer_name }}</div>
+              <div style="font-size: 19px; font-weight: 700;">{{ detail.customer_name }}</div>
               <div class="muted tabular-nums">{{ detail.phone }}</div>
             </div>
             <div style="text-align: right;">
@@ -316,22 +286,14 @@ const ACTION_LABELS: Record<string, string> = {
               v-if="detail.can_pickup"
               type="button"
               class="btn btn-success btn-sm"
-              @click="emit('go-pickup', detail.order_no)"
+              :disabled="busy"
+              @click="confirmDirectPickup"
             >
-              <CheckCircle2 :size="16" /> 去输入取衣码核销
-            </button>
-            <button
-              v-if="!isTerminal() && authState.staff?.role === 'MANAGER'"
-              type="button"
-              class="btn btn-outline btn-sm"
-              @click="reissueModal = true"
-            >
-              <KeyRound :size="15" /> 重发取衣码
+              <CheckCircle2 :size="16" /> 确认已取走（{{ detail.deliverable_count }} 件）
             </button>
           </div>
         </div>
 
-        <!-- Per-item cards -->
         <div class="card">
           <h3 class="section-title">单件衣物与水印照片（{{ detail.items.length }} 件）</h3>
 
@@ -354,7 +316,6 @@ const ACTION_LABELS: Record<string, string> = {
               </div>
             </div>
 
-            <!-- Saved watermarked photos -->
             <div v-if="item.photos && item.photos.length > 0" class="saved-photo-row">
               <div
                 v-for="photo in item.photos"
@@ -367,7 +328,6 @@ const ACTION_LABELS: Record<string, string> = {
               </div>
             </div>
 
-            <!-- Item actions -->
             <div class="item-btn-row" v-if="!isTerminal()">
               <button
                 v-if="item.status === 'RECEIVED' && !item.issue_kind"
@@ -420,18 +380,17 @@ const ACTION_LABELS: Record<string, string> = {
                 <AlertTriangle :size="14" /> 报异常
               </button>
               <button
-                v-if="item.issue_kind && authState.staff?.role === 'MANAGER'"
+                v-if="item.issue_kind"
                 type="button"
                 class="btn btn-amber btn-sm"
                 @click="openItemAction('RESOLVE_ISSUE', item)"
               >
-                店长处理异常
+                处理异常
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Inline action panel -->
         <div v-if="activeItemAction" class="card" style="border-color: var(--brand-blue);">
           <div class="row-between" style="margin-bottom: 10px;">
             <strong>
@@ -446,7 +405,7 @@ const ACTION_LABELS: Record<string, string> = {
                       : activeItemAction.kind === 'REPORT_ISSUE'
                         ? '报异常挂起'
                         : activeItemAction.kind === 'RESOLVE_ISSUE'
-                          ? '店长处理异常'
+                          ? '处理异常'
                           : '补拍水印存证照'
               }}
             </strong>
@@ -538,51 +497,30 @@ const ACTION_LABELS: Record<string, string> = {
           </button>
         </div>
 
-        <!-- Reissue modal inline -->
-        <div v-if="reissueModal" class="card" style="border-color: var(--accent-amber);">
-          <div class="row-between" style="margin-bottom: 8px;">
-            <strong>店长重发取衣码</strong>
-            <button type="button" class="btn btn-outline btn-sm" @click="reissueModal = false">取消</button>
-          </div>
-          <label class="field-label">柜台核实原因（必填）</label>
-          <input v-model="reissueReason" class="input" placeholder="例如：顾客丢小票，已核实手机号" />
-          <button
-            type="button"
-            class="btn btn-amber btn-block"
-            style="margin-top: 10px;"
-            :disabled="busy || !reissueReason.trim()"
-            @click="submitReissue"
-          >
-            作废旧码并生成新取衣码
-          </button>
-        </div>
-
-        <!-- Timeline -->
         <div class="card">
-          <h3 class="section-title">操作留痕（共 {{ detail.timeline.length }} 步）</h3>
+          <h3 class="section-title">操作记录（共 {{ detail.timeline.length }} 步）</h3>
           <div v-for="step in detail.timeline" :key="step.order_version" class="timeline-row">
             <div class="row-between">
               <strong>v{{ step.order_version }} · {{ ACTION_LABELS[step.action] || step.action }}</strong>
               <span class="muted tabular-nums">{{ formatShanghaiDateTime(step.occurred_at) }}</span>
             </div>
             <div class="muted">
-              经手：{{ step.actor_name }} · 涉及件号：#{{ step.item_nos.join(', #') }}
+              涉及件号：#{{ step.item_nos.join(', #') }}
               <span v-if="step.reason"> · 原因：{{ step.reason }}</span>
             </div>
           </div>
         </div>
       </template>
 
-      <!-- Photo Lightbox -->
       <div v-if="viewingPhoto && detail" class="modal-backdrop" @click.self="viewingPhoto = null">
         <div class="modal-panel">
           <div class="row-between" style="margin-bottom: 10px;">
-            <strong>存证水印照片（仅店员可见）</strong>
+            <strong>收衣水印存证照</strong>
             <button type="button" class="btn btn-outline btn-sm" @click="viewingPhoto = null">
               <X :size="16" /> 关闭
             </button>
           </div>
-          <img :src="viewingPhoto.file_url" alt="水印存证照" style="width: 100%; border-radius: 10px;" />
+          <img :src="viewingPhoto.file_url" alt="水印存证照" style="width: 100%; max-height: 54dvh; object-fit: contain; border-radius: 10px; background: #0F172A;" />
           <div class="banner banner-blue" style="margin-top: 10px; font-size: 13px;">
             {{ viewingPhoto.watermark_text }}
           </div>

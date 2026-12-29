@@ -465,16 +465,44 @@ export class OrderService {
     tenantId: string,
     rawBody: Record<string, unknown>,
   ) {
+    const hasKeyword = rawBody.keyword !== undefined && rawBody.keyword !== null && String(rawBody.keyword).trim() !== '';
     const hasPhone = rawBody.phone !== undefined && rawBody.phone !== null && String(rawBody.phone).trim() !== '';
     const hasOrderNo = rawBody.order_no !== undefined && rawBody.order_no !== null && String(rawBody.order_no).trim() !== '';
-
-    if (hasPhone === hasOrderNo) {
-      throw Errors.invalidInput('请提供完整手机号或订单号（二选一）');
-    }
 
     const limit = Math.min(Math.max(Number(rawBody.limit) || 20, 1), 100);
     const offset = Math.max(Number(rawBody.offset) || 0, 0);
     const now = this.now();
+
+    if (hasKeyword) {
+      const kw = String(rawBody.keyword).trim();
+      const pattern = `%${kw}%`;
+      const res = await this.db.query<OrderRow & { phone: string }>(
+        `SELECT o.*, c.phone
+         FROM orders o
+         JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+         WHERE o.tenant_id = $1
+           AND (
+             o.customer_name ILIKE $2
+             OR c.name ILIKE $2
+             OR c.phone ILIKE $2
+             OR o.order_no ILIKE $2
+           )
+         ORDER BY o.received_at DESC`,
+        [tenantId, pattern],
+      );
+      const total = res.rows.length;
+      const sliced = res.rows.slice(offset, offset + limit);
+      const summaries = await this.hydrateOrderSummaries(tenantId, sliced, now);
+      return {
+        customer_profile: null,
+        total,
+        orders: summaries,
+      };
+    }
+
+    if (hasPhone === hasOrderNo) {
+      throw Errors.invalidInput('请提供搜索关键词、完整手机号或订单号');
+    }
 
     if (hasPhone) {
       const phone = normalizePhone(rawBody.phone);
@@ -1143,13 +1171,20 @@ export class OrderService {
     actorId: string,
     orderId: string,
     rawBody: Record<string, unknown>,
+    options: { requirePickupCode?: boolean } = { requirePickupCode: true },
   ) {
     if (!isValidUuid(orderId)) throw Errors.notFound();
 
-    const rawCode = rawBody.pickup_code;
-    if (!isValidPickupCode(rawCode)) {
-      throw Errors.invalidPickupCode();
+    const requireCode = options.requirePickupCode !== false;
+    let mac: Buffer | null = null;
+    if (requireCode) {
+      const rawCode = rawBody.pickup_code;
+      if (!isValidPickupCode(rawCode)) {
+        throw Errors.invalidPickupCode();
+      }
+      mac = computePickupCodeMac(this.config.hmacSecret, tenantId, rawCode.trim());
     }
+
     const version = rawBody.version;
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
       throw Errors.invalidInput('version 必须是正整数');
@@ -1165,7 +1200,6 @@ export class OrderService {
       submittedIds.add(id);
     }
 
-    const mac = computePickupCodeMac(this.config.hmacSecret, tenantId, rawCode.trim());
     const now = this.now();
 
     return this.db.withTransaction(async (tx) => {
@@ -1208,7 +1242,7 @@ export class OrderService {
         throw Errors.invalidInput('核销件号必须与当前全部应交衣物完全一致');
       }
 
-      if (!safeEqualBuffers(order.pickup_code_mac, mac)) {
+      if (requireCode && !safeEqualBuffers(order.pickup_code_mac, mac)) {
         throw Errors.invalidPickupCode();
       }
 

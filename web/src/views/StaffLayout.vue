@@ -1,33 +1,66 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router';
-import { ClipboardList, ExternalLink, LogOut, PackageCheck, PlusCircle, Search } from 'lucide-vue-next';
-import { authState, logoutStaff } from '../stores/auth';
+import {
+  ArrowLeft,
+  ClipboardList,
+  Home,
+  PackageCheck,
+  PlusCircle,
+  Search,
+} from 'lucide-vue-next';
 
 const route = useRoute();
 const router = useRouter();
-
-async function onLogout() {
-  await logoutStaff();
-  router.replace('/login');
-}
 </script>
 
 <template>
   <div class="staff-shell">
+    <!-- Unified Royal Blue Top Navigation Bar -->
     <header class="top-bar">
-      <div>
-        <strong style="font-size: 16px;">洁净小铺 · 门店工作台</strong>
-        <div class="muted" style="font-size: 12px;">
-          {{ authState.staff?.display_name }}（{{ authState.staff?.role === 'MANAGER' ? '店长' : '店员' }}）
+      <div class="top-bar-inner">
+        <div class="row-gap">
+          <button type="button" class="home-back-btn" @click="router.push('/')">
+            <ArrowLeft :size="18" />
+            <span>首页大磁贴</span>
+          </button>
+          <span class="top-brand-title">洁净小铺</span>
         </div>
-      </div>
-      <div class="row-gap">
-        <button type="button" class="btn btn-outline btn-sm" @click="router.push('/track')">
-          <ExternalLink :size="14" /> 顾客查单
-        </button>
-        <button type="button" class="btn btn-outline btn-sm" @click="onLogout">
-          <LogOut :size="14" />
-        </button>
+
+        <!-- Desktop horizontal quick tabs -->
+        <nav class="desktop-nav">
+          <button
+            type="button"
+            class="desk-tab"
+            :class="{ active: route.path === '/staff/intake' }"
+            @click="router.push('/staff/intake')"
+          >
+            <PlusCircle :size="17" /> 收衣开单
+          </button>
+          <button
+            type="button"
+            class="desk-tab"
+            :class="{ active: route.path === '/staff/queue' }"
+            @click="router.push('/staff/queue')"
+          >
+            <ClipboardList :size="17" /> 订单队列
+          </button>
+          <button
+            type="button"
+            class="desk-tab"
+            :class="{ active: route.path === '/staff/pickup' }"
+            @click="router.push('/staff/pickup')"
+          >
+            <PackageCheck :size="17" /> 自取核销
+          </button>
+          <button
+            type="button"
+            class="desk-tab"
+            :class="{ active: route.path === '/staff/search' }"
+            @click="router.push('/staff/search')"
+          >
+            <Search :size="17" /> 找单
+          </button>
+        </nav>
       </div>
     </header>
 
@@ -35,16 +68,21 @@ async function onLogout() {
       <router-view />
     </main>
 
-    <!-- Bottom Thumb-Zone Navigation (YiXiaoMan style) -->
+    <!-- Mobile Bottom Thumb-Zone Bar -->
     <nav class="bottom-nav">
       <div class="bottom-nav-inner">
+        <button type="button" class="nav-item" @click="router.push('/')">
+          <Home :size="20" />
+          <span>首页</span>
+        </button>
+
         <button
           type="button"
           class="nav-item"
           :class="{ active: route.path === '/staff/queue' }"
           @click="router.push('/staff/queue')"
         >
-          <ClipboardList :size="22" />
+          <ClipboardList :size="20" />
           <span>队列</span>
         </button>
 
@@ -54,8 +92,8 @@ async function onLogout() {
           :class="{ active: route.path === '/staff/intake' }"
           @click="router.push('/staff/intake')"
         >
-          <PlusCircle :size="22" />
-          <span>收衣开单</span>
+          <PlusCircle :size="20" />
+          <span>收衣</span>
         </button>
 
         <button
@@ -64,8 +102,8 @@ async function onLogout() {
           :class="{ active: route.path === '/staff/pickup' }"
           @click="router.push('/staff/pickup')"
         >
-          <PackageCheck :size="22" />
-          <span>取衣核销</span>
+          <PackageCheck :size="20" />
+          <span>取衣</span>
         </button>
 
         <button
@@ -74,7 +112,7 @@ async function onLogout() {
           :class="{ active: route.path === '/staff/search' }"
           @click="router.push('/staff/search')"
         >
-          <Search :size="22" />
+          <Search :size="20" />
           <span>找单</span>
         </button>
       </div>
@@ -86,13 +124,73 @@ async function onLogout() {
 .top-bar {
   position: sticky;
   top: 0;
-  z-index: 20;
-  background: #FFFFFF;
-  border-bottom: 1px solid var(--border-line);
-  padding: 10px 14px;
+  z-index: 25;
+  background: linear-gradient(90deg, #073DCA 0%, #0F5CE3 100%);
+  color: #FFFFFF;
+  box-shadow: 0 2px 10px rgba(7, 45, 138, 0.22);
+}
+
+.top-bar-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 10px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.home-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.home-back-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.top-brand-title {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.desktop-nav {
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.desk-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.desk-tab:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.desk-tab.active {
+  background: #FF9400;
+  color: #FFFFFF;
+}
+
+@media (min-width: 820px) {
+  .desktop-nav {
+    display: flex;
+  }
 }
 
 .bottom-nav {
@@ -101,23 +199,23 @@ async function onLogout() {
   right: 0;
   bottom: 0;
   z-index: 40;
-  display: flex;
-  justify-content: center;
-  pointer-events: none;
+  background: #FFFFFF;
+  border-top: 1px solid var(--border-line);
+  box-shadow: var(--shadow-bar);
+}
+
+@media (min-width: 820px) {
+  .bottom-nav {
+    display: none;
+  }
 }
 
 .bottom-nav-inner {
-  pointer-events: auto;
-  width: 100%;
-  max-width: 520px;
-  height: 66px;
-  background: #FFFFFF;
-  border-top: 1px solid var(--border-line);
+  height: 64px;
   display: grid;
-  grid-template-columns: 1fr 1.25fr 1fr 1fr;
+  grid-template-columns: repeat(5, 1fr);
   align-items: center;
-  padding: 0 8px;
-  box-shadow: var(--shadow-bar);
+  padding: 0 6px;
 }
 
 .nav-item {
@@ -125,12 +223,12 @@ async function onLogout() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
-  height: 52px;
-  border-radius: 12px;
+  height: 50px;
+  border-radius: 10px;
 }
 
 .nav-item.active {
@@ -140,10 +238,7 @@ async function onLogout() {
 .nav-intake {
   background: var(--brand-blue);
   color: #FFFFFF !important;
-  height: 48px;
-  flex-direction: row;
-  gap: 5px;
-  font-size: 14px;
-  margin: 0 4px;
+  height: 46px;
+  margin: 0 3px;
 }
 </style>

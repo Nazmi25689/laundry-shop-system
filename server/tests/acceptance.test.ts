@@ -31,6 +31,7 @@ async function setupHarness(options: {
   tenantId?: string;
   db?: DbClient;
   photoDir?: string;
+  singleOwnerMode?: boolean;
 } = {}): Promise<TestHarness> {
   let currentNow = new Date(options.initialNow || '2026-12-29T02:00:00.000Z'); // 10:00 Shanghai
   const photoDir =
@@ -48,6 +49,7 @@ async function setupHarness(options: {
     defaultTenantId: tenantId,
     photoStorageDir: photoDir,
     hmacSecret: 'test-hmac-secret-for-unit-tests-only',
+    singleOwnerMode: options.singleOwnerMode ?? false,
     nowProvider: () => new Date(currentNow.getTime()),
   });
 
@@ -1141,5 +1143,70 @@ describe('Dry Cleaning Shop System — Phase 1 Acceptance Tests (T01–T19)', ()
         watermark_text: 'test',
       });
     expect(uploadLocked.status).toBe(409);
+  });
+
+  it('T20: Single-owner no-login mode, fuzzy keyword search, and direct counter pickup', async () => {
+    const ownerHarness = await setupHarness({ singleOwnerMode: true });
+
+    // No login needed in single-owner mode
+    const created = await request(ownerHarness.app).post('/api/v1/staff/orders').send({
+      customer_name: '李奶奶（自营演示）',
+      phone: '13800138200',
+      amount_fen: 2600,
+      expected_pickup_date: '2027-01-05',
+      create_request_id: generateUuid(),
+      items: [{ garment_type: '羽绒服', quantity: 1 }],
+    });
+    expect(created.status).toBe(201);
+    const orderId = created.body.id;
+    const itemId = created.body.items[0].id;
+
+    // Fuzzy search by partial name or tail phone
+    const byName = await request(ownerHarness.app)
+      .post('/api/v1/staff/orders/search')
+      .send({ keyword: '李奶奶' });
+    expect(byName.status).toBe(200);
+    expect(byName.body.total).toBe(1);
+
+    const byTail = await request(ownerHarness.app)
+      .post('/api/v1/staff/orders/search')
+      .send({ keyword: '8200' });
+    expect(byTail.status).toBe(200);
+    expect(byTail.body.total).toBe(1);
+
+    // Direct pickup rejected while not READY
+    const earlyPickup = await request(ownerHarness.app)
+      .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
+      .send({ version: 1, item_ids: [itemId] });
+    expect(earlyPickup.status).toBe(409);
+
+    // Wash -> Ready -> Direct pickup without pickup code
+    await request(ownerHarness.app).post(`/api/v1/staff/orders/${orderId}/transitions`).send({
+      action: 'START_WASH',
+      item_ids: [itemId],
+      version: 1,
+    });
+    await request(ownerHarness.app).post(`/api/v1/staff/orders/${orderId}/transitions`).send({
+      action: 'MARK_READY',
+      item_ids: [itemId],
+      version: 2,
+      rack_no: 'A-01',
+    });
+
+    const directOk = await request(ownerHarness.app)
+      .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
+      .send({ version: 3, item_ids: [itemId] });
+    expect(directOk.status).toBe(200);
+    expect(directOk.body.status).toBe('PICKED_UP');
+    expect(directOk.body.picked_up_count).toBe(1);
+
+    // Duplicate direct pickup still blocked as ALREADY_PICKED_UP
+    const dupDirect = await request(ownerHarness.app)
+      .post(`/api/v1/staff/orders/${orderId}/pickup-direct`)
+      .send({ version: 3, item_ids: [itemId] });
+    expect(dupDirect.status).toBe(409);
+    expect(dupDirect.body.error.code).toBe('ALREADY_PICKED_UP');
+
+    await ownerHarness.cleanup();
   });
 });

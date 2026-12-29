@@ -163,6 +163,21 @@ export function createStaffOrderRouter(
     }
   });
 
+  router.post('/orders/:id/pickup-direct', async (req: AuthedRequest, res, next) => {
+    try {
+      const result = await orderService.pickupOrder(
+        req.staff!.tenantId,
+        req.staff!.staffId,
+        String(req.params.id),
+        req.body || {},
+        { requirePickupCode: false },
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/orders/:id/pickup-code/reissue', requireManager, async (req: AuthedRequest, res, next) => {
     try {
       const result = await orderService.reissuePickupCode(

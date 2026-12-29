@@ -19,6 +19,7 @@ export interface AppConfig {
   aiApiUrl: string;
   aiApiKey: string;
   aiModel: string;
+  singleOwnerMode: boolean;
   nowProvider: () => Date;
 }
 
@@ -38,6 +39,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     aiApiUrl: process.env.AI_API_URL || '',
     aiApiKey: process.env.AI_API_KEY || '',
     aiModel: process.env.AI_MODEL || '',
+    singleOwnerMode: String(process.env.SINGLE_OWNER_MODE ?? 'true').toLowerCase() !== 'false',
     nowProvider: () => new Date(),
     ...overrides,
   };

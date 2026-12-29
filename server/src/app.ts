@@ -35,7 +35,7 @@ export function createApp(options: CreateAppOptions) {
   app.use(cookieParser());
 
   const sessionStore = new SessionStore();
-  const requireStaff = createAuthMiddleware(db, sessionStore);
+  const requireStaff = createAuthMiddleware(db, sessionStore, config);
 
   const authService = new AuthService(db, sessionStore);
   const orderService = new OrderService(db, config);

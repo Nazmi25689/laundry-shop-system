@@ -1,38 +1,30 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { Search } from 'lucide-vue-next';
 import { api, type OrderSummary } from '../api/client';
 import { formatFenToYuan } from '../utils/money';
 import StatusPill from '../components/StatusPill.vue';
 import OrderDetailModal from '../components/OrderDetailModal.vue';
 
-const router = useRouter();
-const mode = ref<'phone' | 'order_no'>('phone');
+const route = useRoute();
 const query = ref('');
 const loading = ref(false);
 const errorMsg = ref('');
 const searched = ref(false);
-const customerName = ref<string | null>(null);
 const results = ref<OrderSummary[]>([]);
 const selectedOrderId = ref<string | null>(null);
 
 async function onSearch() {
   errorMsg.value = '';
-  searched.value = false;
   if (!query.value.trim()) {
-    errorMsg.value = mode.value === 'phone' ? '请输入完整手机号' : '请输入订单号';
+    errorMsg.value = '请输入顾客姓名、手机号、尾号或订单号';
     return;
   }
 
   loading.value = true;
   try {
-    const res = await api.searchOrders(
-      mode.value === 'phone'
-        ? { phone: query.value.trim() }
-        : { order_no: query.value.trim() },
-    );
-    customerName.value = res.customer_profile?.name || null;
+    const res = await api.searchOrders({ keyword: query.value.trim() });
     results.value = res.orders;
     searched.value = true;
   } catch (err) {
@@ -41,39 +33,42 @@ async function onSearch() {
     loading.value = false;
   }
 }
+
+onMounted(() => {
+  const initialQ = String(route.query.q || '').trim();
+  if (initialQ) {
+    query.value = initialQ;
+    onSearch();
+  }
+});
+
+watch(
+  () => route.query.q,
+  (val) => {
+    const q = String(val || '').trim();
+    if (q && q !== query.value) {
+      query.value = q;
+      onSearch();
+    }
+  },
+);
 </script>
 
 <template>
   <div class="page-pad">
     <section class="card">
       <h2 class="section-title">跨日期找单</h2>
-      <div class="chip-row" style="margin-bottom: 10px;">
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: mode === 'phone' }"
-          @click="mode = 'phone'; query = ''; results = []; searched = false"
-        >
-          按完整手机号
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: mode === 'order_no' }"
-          @click="mode = 'order_no'; query = ''; results = []; searched = false"
-        >
-          按订单号
-        </button>
+      <div class="muted" style="margin-bottom: 10px;">
+        直接输姓名、手机尾号、完整手机号或订单号，马上查历史订单与收衣水印照片。
       </div>
-
       <form class="row-gap" @submit.prevent="onSearch">
         <input
           v-model="query"
-          class="input tabular-nums"
-          :placeholder="mode === 'phone' ? '输入顾客完整手机号' : '输入 12 位订单号'"
+          class="input"
+          placeholder="例如：张阿姨 / 8103 / 13800138103 / DEMO00010003"
         />
-        <button type="submit" class="btn btn-primary" style="flex-shrink: 0;" :disabled="loading">
-          <Search :size="17" /> 搜索
+        <button type="submit" class="btn btn-orange" style="flex-shrink: 0;" :disabled="loading">
+          <Search :size="17" /> {{ loading ? '搜索中' : '搜索' }}
         </button>
       </form>
     </section>
@@ -82,31 +77,36 @@ async function onSearch() {
       {{ errorMsg }}
     </div>
 
-    <div v-if="searched && customerName" class="banner banner-blue" style="margin-top: 12px;">
-      老客档案：{{ customerName }} · 共查到 {{ results.length }} 笔订单
+    <div v-if="searched" class="muted" style="margin: 12px 2px 4px;">
+      共找到 <strong>{{ results.length }}</strong> 笔订单
     </div>
 
-    <div v-if="searched && results.length === 0" class="card" style="margin-top: 12px; text-align: center;">
-      未找到匹配订单
+    <div v-if="searched && results.length === 0" class="card" style="margin-top: 8px; text-align: center; padding: 28px;">
+      未找到匹配订单，可以换姓名或手机后 4 位试试
     </div>
 
-    <div
-      v-for="o in results"
-      :key="o.id"
-      class="card"
-      style="margin-top: 10px; cursor: pointer;"
-      @click="selectedOrderId = o.id"
-    >
-      <div class="row-between">
-        <div>
-          <strong>{{ o.customer_name }}</strong>
-          <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.order_no }}</span>
+    <div class="search-grid">
+      <div
+        v-for="o in results"
+        :key="o.id"
+        class="card search-card"
+        @click="selectedOrderId = o.id"
+      >
+        <div class="row-between">
+          <div>
+            <strong style="font-size: 17px;">{{ o.customer_name }}</strong>
+            <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.phone }}</span>
+          </div>
+          <StatusPill :status="o.status" />
         </div>
-        <StatusPill :status="o.status" />
-      </div>
-      <div class="row-between" style="margin-top: 6px; font-size: 14px; color: var(--ink-secondary);">
-        <span>{{ o.item_count }} 件（已好 {{ o.ready_count }}/{{ o.deliverable_count }}）</span>
-        <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
+        <div class="row-between" style="margin-top: 8px; font-size: 14px; color: var(--ink-secondary);">
+          <span class="tabular-nums">单号 {{ o.order_no }} · {{ o.item_count }} 件</span>
+          <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
+        </div>
+        <div class="row-gap" style="margin-top: 8px; flex-wrap: wrap;">
+          <span v-for="r in o.rack_nos" :key="r" class="pill pill-rack">架 {{ r }}</span>
+          <span v-if="o.overdue_days > 0" class="pill pill-overdue">逾期 {{ o.overdue_days }} 天</span>
+        </div>
       </div>
     </div>
 
@@ -115,7 +115,26 @@ async function onSearch() {
       :order-id="selectedOrderId"
       @close="selectedOrderId = null"
       @updated="onSearch"
-      @go-pickup="() => { selectedOrderId = null; router.push('/staff/pickup'); }"
     />
   </div>
 </template>
+
+<style scoped>
+.search-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+@media (min-width: 820px) {
+  .search-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.search-card {
+  margin-top: 0 !important;
+  cursor: pointer;
+}
+</style>

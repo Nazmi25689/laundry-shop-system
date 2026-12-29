@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-vue-next';
 import { api, type OrderSummary } from '../api/client';
 import { formatFenToYuan } from '../utils/money';
 import StatusPill from '../components/StatusPill.vue';
 import OrderDetailModal from '../components/OrderDetailModal.vue';
 
+const route = useRoute();
 const router = useRouter();
 
 const activeTab = ref<'today' | 'ready' | 'overdue'>('today');
@@ -16,8 +17,20 @@ const showCarryOver = ref(false);
 const counts = ref({ today: 0, ready: 0, overdue: 0 });
 const loading = ref(false);
 const errorMsg = ref('');
+const infoMsg = ref('');
 const selectedOrderId = ref<string | null>(null);
 const busyOrderId = ref<string | null>(null);
+
+function syncFromRoute() {
+  const t = String(route.query.tab || '');
+  if (t === 'today' || t === 'ready' || t === 'overdue') {
+    activeTab.value = t;
+  }
+  if (route.query.carry === '1') {
+    activeTab.value = 'today';
+    showCarryOver.value = true;
+  }
+}
 
 async function loadAll() {
   loading.value = true;
@@ -45,7 +58,18 @@ async function loadAll() {
   }
 }
 
-onMounted(loadAll);
+onMounted(() => {
+  syncFromRoute();
+  loadAll();
+});
+
+watch(
+  () => [route.query.tab, route.query.carry],
+  () => {
+    syncFromRoute();
+    loadAll();
+  },
+);
 
 function switchTab(tab: 'today' | 'ready' | 'overdue') {
   activeTab.value = tab;
@@ -55,6 +79,7 @@ function switchTab(tab: 'today' | 'ready' | 'overdue') {
 async function quickAction(order: OrderSummary) {
   busyOrderId.value = order.id;
   errorMsg.value = '';
+  infoMsg.value = '';
   try {
     if (order.allowed_actions.start_wash_item_ids.length > 0) {
       await api.transitionItems(order.id, {
@@ -62,6 +87,7 @@ async function quickAction(order: OrderSummary) {
         item_ids: order.allowed_actions.start_wash_item_ids,
         version: order.version,
       });
+      infoMsg.value = `${order.customer_name} 已开始洗涤`;
       await loadAll();
     } else if (order.allowed_actions.mark_ready_item_ids.length > 0) {
       const rack = window.prompt('输入挂放位置/货架号（可直接留空确定，如 A-12）：', '');
@@ -75,9 +101,21 @@ async function quickAction(order: OrderSummary) {
         version: order.version,
         rack_no: rack.trim() || undefined,
       });
+      infoMsg.value = `${order.customer_name} 已洗好上架`;
       await loadAll();
     } else if (order.allowed_actions.can_pickup) {
-      router.push('/staff/pickup');
+      const detail = await api.getOrderDetail(order.id);
+      const deliverable = detail.items.filter((i) => i.status !== 'EXCEPTION_CLOSED');
+      if (!window.confirm(`确认 ${order.customer_name} 的 ${deliverable.length} 件衣物已全部取走吗？`)) {
+        busyOrderId.value = null;
+        return;
+      }
+      await api.confirmPickupDirect(detail.id, {
+        version: detail.version,
+        item_ids: deliverable.map((i) => i.id),
+      });
+      infoMsg.value = `${order.customer_name} 已确认取走 ${deliverable.length} 件`;
+      await loadAll();
     }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '操作失败';
@@ -89,7 +127,6 @@ async function quickAction(order: OrderSummary) {
 
 <template>
   <div class="page-pad">
-    <!-- Top 3 High-Contrast Queue Tabs (CleanCloud style) -->
     <div class="queue-tabs">
       <button
         type="button"
@@ -120,14 +157,14 @@ async function quickAction(order: OrderSummary) {
       </button>
     </div>
 
-    <div class="row-between" style="margin: 10px 0;">
+    <div class="row-between" style="margin: 12px 0;">
       <span class="muted">
         {{
           activeTab === 'today'
-            ? '按今天门店自然日收衣登记'
+            ? '今天门店登记的全部订单'
             : activeTab === 'ready'
-              ? '全部应交件已备齐，随时凭码取走'
-              : '已洗好且超过约定取衣/备齐次日'
+              ? '已全部洗好，点击即可确认取走'
+              : '已洗好且超过约定取衣/备齐次日，移库后仍可随时取走'
         }}
       </span>
       <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadAll">
@@ -135,82 +172,85 @@ async function quickAction(order: OrderSummary) {
       </button>
     </div>
 
+    <div v-if="infoMsg" class="banner banner-emerald" style="margin-bottom: 10px;">
+      {{ infoMsg }}
+    </div>
     <div v-if="errorMsg" class="banner banner-rose" style="margin-bottom: 10px;">
       {{ errorMsg }}
     </div>
 
-    <!-- Orders list -->
     <div v-if="loading && orders.length === 0" class="card">加载中...</div>
     <div v-else-if="orders.length === 0" class="card" style="text-align: center; padding: 28px 16px;">
       <div style="font-weight: 700; margin-bottom: 6px;">当前视图暂无订单</div>
-      <div class="muted" style="margin-bottom: 14px;">点底部蓝色「收衣」按钮即可 10 秒开新单</div>
       <button v-if="activeTab === 'today'" type="button" class="btn btn-primary btn-sm" @click="router.push('/staff/intake')">
         去收衣开单
       </button>
     </div>
 
-    <div v-for="o in orders" :key="o.id" class="card order-card" @click="selectedOrderId = o.id">
-      <div class="row-between">
-        <div>
-          <strong style="font-size: 17px;">{{ o.customer_name }}</strong>
-          <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.order_no }}</span>
+    <div class="orders-grid">
+      <div v-for="o in orders" :key="o.id" class="card order-card" @click="selectedOrderId = o.id">
+        <div class="row-between">
+          <div>
+            <strong style="font-size: 18px;">{{ o.customer_name }}</strong>
+            <span class="muted tabular-nums" style="margin-left: 8px;">{{ o.phone }}</span>
+          </div>
+          <StatusPill :status="o.status" />
         </div>
-        <StatusPill :status="o.status" />
-      </div>
 
-      <div class="order-meta-row">
-        <span>共 {{ o.item_count }} 件（已好 {{ o.ready_count }}/{{ o.deliverable_count }}）</span>
-        <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
-      </div>
+        <div class="order-meta-row">
+          <span>{{ o.item_count }} 件（已好 {{ o.ready_count }}/{{ o.deliverable_count }}）· 单号 {{ o.order_no }}</span>
+          <span class="tabular-nums">应收 ¥{{ formatFenToYuan(o.amount_fen) }}</span>
+        </div>
 
-      <div class="row-gap" style="flex-wrap: wrap; margin-top: 8px;">
-        <span v-for="r in o.rack_nos" :key="r" class="pill pill-rack">架 {{ r }}</span>
-        <span v-if="o.overdue_days > 0" class="pill pill-overdue">逾期 {{ o.overdue_days }} 天</span>
-        <span class="muted tabular-nums">预计 {{ o.expected_pickup_date }}</span>
-      </div>
+        <div class="row-gap" style="flex-wrap: wrap; margin-top: 8px;">
+          <span v-for="r in o.rack_nos" :key="r" class="pill pill-rack">架 {{ r }}</span>
+          <span v-if="o.overdue_days > 0" class="pill pill-overdue">逾期 {{ o.overdue_days }} 天</span>
+          <span class="muted tabular-nums">预计 {{ o.expected_pickup_date }}</span>
+        </div>
 
-      <div class="order-card-actions" @click.stop>
-        <button type="button" class="btn btn-outline btn-sm" @click="selectedOrderId = o.id">
-          详情 / 水印照
-        </button>
-        <button
-          v-if="o.allowed_actions.start_wash_item_ids.length > 0"
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="busyOrderId === o.id"
-          @click="quickAction(o)"
-        >
-          开始洗涤 {{ o.allowed_actions.start_wash_item_ids.length }} 件
-        </button>
-        <button
-          v-else-if="o.allowed_actions.mark_ready_item_ids.length > 0"
-          type="button"
-          class="btn btn-success btn-sm"
-          :disabled="busyOrderId === o.id"
-          @click="quickAction(o)"
-        >
-          标记洗好 {{ o.allowed_actions.mark_ready_item_ids.length }} 件
-        </button>
-        <button
-          v-else-if="o.allowed_actions.can_pickup"
-          type="button"
-          class="btn btn-success btn-sm"
-          @click="router.push('/staff/pickup')"
-        >
-          去核销取衣
-        </button>
+        <div class="order-card-actions" @click.stop>
+          <button type="button" class="btn btn-outline btn-sm" @click="selectedOrderId = o.id">
+            详情 / 水印照
+          </button>
+          <button
+            v-if="o.allowed_actions.start_wash_item_ids.length > 0"
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="busyOrderId === o.id"
+            @click="quickAction(o)"
+          >
+            开始洗涤 {{ o.allowed_actions.start_wash_item_ids.length }} 件
+          </button>
+          <button
+            v-else-if="o.allowed_actions.mark_ready_item_ids.length > 0"
+            type="button"
+            class="btn btn-success btn-sm"
+            :disabled="busyOrderId === o.id"
+            @click="quickAction(o)"
+          >
+            标记洗好 {{ o.allowed_actions.mark_ready_item_ids.length }} 件
+          </button>
+          <button
+            v-else-if="o.allowed_actions.can_pickup"
+            type="button"
+            class="btn btn-success btn-sm"
+            :disabled="busyOrderId === o.id"
+            @click="quickAction(o)"
+          >
+            确认已取走
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- Collapsible Carry-Over Orders on Today tab -->
-    <div v-if="activeTab === 'today' && carryOverOrders.length > 0" class="card" style="margin-top: 14px;">
+    <div v-if="activeTab === 'today' && carryOverOrders.length > 0" class="card" style="margin-top: 16px;">
       <button
         type="button"
         class="row-between"
         style="width: 100%; font-weight: 700;"
         @click="showCarryOver = !showCarryOver"
       >
-        <span>往日未完成订单（{{ carryOverOrders.length }} 单）</span>
+        <span>往日未完成 / 异常订单（{{ carryOverOrders.length }} 单）</span>
         <ChevronUp v-if="showCarryOver" :size="18" />
         <ChevronDown v-else :size="18" />
       </button>
@@ -222,7 +262,7 @@ async function quickAction(order: OrderSummary) {
           @click="selectedOrderId = co.id"
         >
           <div class="row-between">
-            <strong>{{ co.customer_name }} · {{ co.order_no }}</strong>
+            <strong>{{ co.customer_name }} · {{ co.phone }}（{{ co.order_no }}）</strong>
             <StatusPill :status="co.status" />
           </div>
           <div class="muted">预计取衣：{{ co.expected_pickup_date }} · 已好 {{ co.ready_count }}/{{ co.deliverable_count }} 件</div>
@@ -235,7 +275,6 @@ async function quickAction(order: OrderSummary) {
       :order-id="selectedOrderId"
       @close="selectedOrderId = null"
       @updated="loadAll"
-      @go-pickup="() => { selectedOrderId = null; router.push('/staff/pickup'); }"
     />
   </div>
 </template>
@@ -252,15 +291,15 @@ async function quickAction(order: OrderSummary) {
 }
 
 .q-tab {
-  min-height: 44px;
+  min-height: 46px;
   border-radius: 10px;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--ink-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 .q-tab.active {
@@ -269,14 +308,14 @@ async function quickAction(order: OrderSummary) {
 }
 
 .q-badge {
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
   font-size: 12px;
   background: rgba(20, 34, 54, 0.1);
 }
 
 .q-tab.active .q-badge {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.24);
   color: #FFFFFF;
 }
 
@@ -290,13 +329,27 @@ async function quickAction(order: OrderSummary) {
   color: var(--accent-amber);
 }
 
+.orders-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 820px) {
+  .orders-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .order-card {
+  margin-top: 0 !important;
   cursor: pointer;
 }
 
 .order-meta-row {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   margin-top: 6px;
   font-size: 14px;
   color: var(--ink-secondary);
