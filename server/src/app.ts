@@ -1,0 +1,64 @@
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import type { AppConfig } from './config.js';
+import type { DbClient } from './db/client.js';
+import { createAuthMiddleware, SessionStore } from './middleware/auth.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import { AuthService } from './services/authService.js';
+import { OrderService } from './services/orderService.js';
+import { PhotoService } from './services/photoService.js';
+import { createAuthRouter } from './routes/authRoutes.js';
+import { createStaffOrderRouter } from './routes/staffOrderRoutes.js';
+import { createStaffPhotoRouter } from './routes/staffPhotoRoutes.js';
+import { createStaffAiRouter } from './routes/staffAiRoutes.js';
+import { createPublicRouter } from './routes/publicRoutes.js';
+import { RateLimiter } from './utils/rateLimit.js';
+import type { ExternalAiFetcher } from './domain/aiNoteTags.js';
+
+export interface CreateAppOptions {
+  db: DbClient;
+  config: AppConfig;
+  customAiFetcher?: ExternalAiFetcher;
+  rateLimitMax?: number;
+}
+
+export function createApp(options: CreateAppOptions) {
+  const { db, config, customAiFetcher } = options;
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '8mb' }));
+  app.use(cookieParser());
+
+  const sessionStore = new SessionStore();
+  const requireStaff = createAuthMiddleware(db, sessionStore);
+
+  const authService = new AuthService(db, sessionStore);
+  const orderService = new OrderService(db, config);
+  const photoService = new PhotoService(db, config);
+
+  const maxAttempts = options.rateLimitMax ?? 20;
+  const loginLimiter = new RateLimiter(maxAttempts, 60_000, 60_000);
+  const lookupLimiter = new RateLimiter(maxAttempts, 60_000, 60_000);
+  const pickupLimiter = new RateLimiter(maxAttempts, 60_000, 60_000);
+
+  app.get('/api/v1/health', (_req, res) => {
+    res.status(200).json({ ok: true, driver: db.driver });
+  });
+
+  app.use('/api/v1/auth', createAuthRouter(authService, requireStaff, config, loginLimiter));
+  app.use('/api/v1/staff', requireStaff, createStaffOrderRouter(orderService, pickupLimiter));
+  app.use('/api/v1/staff', requireStaff, createStaffPhotoRouter(photoService));
+  app.use('/api/v1/staff', requireStaff, createStaffAiRouter(config, customAiFetcher));
+  app.use('/api/v1/public', createPublicRouter(orderService, config, lookupLimiter));
+
+  app.use((_req, res) => {
+    res.status(404).json({
+      error: { code: 'NOT_FOUND', message: '接口不存在' },
+    });
+  });
+
+  app.use(errorHandler);
+
+  return { app, sessionStore, authService, orderService, photoService };
+}

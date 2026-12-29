@@ -1,0 +1,10 @@
+{
+  "name": "laundry-shop-system",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:server": "npm --prefix server run dev",
+    "build:server": "npm --prefix server run build",
+    "test:server": "npm --prefix server test"
+  }
+}
