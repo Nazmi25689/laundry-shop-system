@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import type { AppConfig } from './config.js';
@@ -52,11 +55,29 @@ export function createApp(options: CreateAppOptions) {
   app.use('/api/v1/staff', requireStaff, createStaffAiRouter(config, customAiFetcher));
   app.use('/api/v1/public', createPublicRouter(orderService, config, lookupLimiter));
 
-  app.use((_req, res) => {
+  // Unmatched API paths always return clean JSON 404
+  app.use('/api', (_req, res) => {
     res.status(404).json({
       error: { code: 'NOT_FOUND', message: '接口不存在' },
     });
   });
+
+  // Serve built Vue 3 SPA when web/dist exists (single-port production & demo mode)
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const webDistDir = path.resolve(__dirname, '..', '..', 'web', 'dist');
+  const indexHtmlPath = path.join(webDistDir, 'index.html');
+  if (fs.existsSync(indexHtmlPath)) {
+    app.use(express.static(webDistDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(indexHtmlPath);
+    });
+  } else {
+    app.use((_req, res) => {
+      res.status(404).json({
+        error: { code: 'NOT_FOUND', message: '接口不存在' },
+      });
+    });
+  }
 
   app.use(errorHandler);
 
